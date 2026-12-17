@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="./_visle/pages/SPEC.md/_/page.css">
+
+<title>Bus</title>
+<article class="visle-md-article">
+<h1 id="bus">Bus</h1>
+<p><a href="./">Open playground</a></p>
+<h2 id="the-only-things-you-cant-guess-from-the-examples">The only things you can't guess from the examples</h2>
+<ol>
+<li><strong><code>{ ... }</code> is one combinator (1 tick, evaluated at <code>t - 1</code>).</strong> Everything inside <code>{ ... }</code> costs 1 tick and is <code>0</code> at <code>t = 0</code>. Feedback (<code>let x = ... x ...</code>) must cross <code>{ ... }</code>. <code>a + b</code> <em>outside</em> <code>{ ... }</code> is a free 0-tick wire merge.</li>
+<li><strong>Only two types: <code>Wire</code> and <code>$Key</code>.</strong> Unprefixed names are wires (sparse <code>Signal -&gt; i32</code>, zeros are erased automatically, math wraps as signed 32-bit, <code>/ 0</code> and <code>% 0</code> are <code>0</code>). <code>$name</code> is a key variable (Unicode ok, e.g. <code>$λ</code>; bind locally with <code>let $λ = A</code> or pass as a <code>circuit</code> param); bare names (<code>T</code>, <code>red</code>, <code>iron-plate</code>, <code>0</code>) are literal signals. <code>const N</code> is a compile-time integer.</li>
+<li><strong>2 input wires per combinator/entity (red &amp; green).</strong> Reading 3+ distinct unmerged wires in one node is a compile error — merge two with <code>+</code> or insert <code>{ ... }</code>. Entity wire args accept optional <code>R:</code> / <code>G:</code> pins (e.g. <code>small-lamp(R: a, G: b)</code>).</li>
+<li><strong>Files &amp; order:</strong> <code>let</code>s can reference each other in any order; <code>return</code> is optional (must be last if present). The <strong>last</strong> <code>circuit</code> in a file is compiled; earlier <code>circuit</code>s are inlined (no recursion). At the top level, unbound <code>$k</code> defaults to <code>k</code> and <code>const N</code> defaults to <code>60</code>.</li>
+<li><strong>Signal lookup &amp; wildcards:</strong> <code>*</code> = each (cannot be on the right-hand side of an arithmetic op), <code>all</code> = everything, <code>any</code> = anything (picks first passing signal in Factoriopedia GUI order, not numeric order). Override type with <code>item::red</code>, <code>virtual::foo</code>, <code>fluid::water</code>, <code>recipe::foo</code>. Otherwise <code>0–9</code>, <code>A–Z</code>, colors, <code>check</code>/<code>info</code>/<code>dot</code> are virtual; vanilla fluids are fluid; <code>*-reprocessing</code> is recipe; everything else is an item.</li>
+</ol>
+<hr />
+<h2 id="one-liners-all-combinator-shapes">One-liners (all combinator shapes)</h2>
+<pre><code class="language-text">// Constant (decimal, hex, trailing comma ok)
+{ red: 0xFF0000, 1: -2, iron-plate: 10, }
+
+// 1-tick wire delay (each + 0 -&gt; each)
+{ x }
+
+// Arithmetic: + - * / % ^ &lt;&lt; &gt;&gt; AND OR XOR (&amp; |)
+{ *: x.* * 2 }
+{ total: x.* * 2 }
+{ T: a.A }                      // shorthand for a.A + 0
+
+// Decider: &amp;&amp; || ! (== 0) bare (!= 0) == != &lt; &gt; &lt;= &gt;=  (auto-expanded to DNF)
+if { a.S &amp;&amp; !b.R } { L: 1 } else { L: 0 }
+{ if a.S =&gt; L: 1 else =&gt; L: 0 } // identical, still 1 decider
+if { any(a &lt; 5) &amp;&amp; all(b &gt; 0) } { red: 1 } else { green: -2 }
+
+// Selector
+{ select(x, desc, 0) }          // 0-based index (asc | desc)
+{ count(x, N) }
+{ random(x, 60) }               // update interval in ticks
+{ stack_size(x) }
+{ rocket_capacity(x) }
+{ quality(x, &gt;=, rare) }
+
+// Entities &amp; node fields (entity fields are its own namespace, not global signals)
+let l = small-lamp { use_colors: true, color_mode: 2, always_on: true, x: 0.5, y: 0.5 }
+l.rgb_signal = lamp_color.white                  // wire.key (or { wire.key }) auto-wires lamp_color
+l.enable = inventory.firearm-magazine &gt;= 750     // single condition (optional { ... }); auto-wires inventory
+l.direction = 4                                  // optional 0..15 (omitted on entities when 0/unset)
+let palette = { red: 0xFF0000 }
+palette.x = 0.5                                  // combinators also accept x, y, direction
+
+// Compile-time loop (statement-only, unrolls to 0 combinators)
+for (i, t) in [(0, 750), (1, 500)] ( small-lamp { rgb_signal: lamp_color.white, enable: inventory.A &gt;= t, y: i + 0.5 } )
+
+// Key alias (Unicode ok) &amp; helper circuit (inlined into the last circuit)
+circuit mul(const N, x, $k) ( return { $k: x.* * N } )
+circuit main() ( let $λ = T let a = { iron-plate: -2, 0: 0xFF } return mul(3, a, $λ) )
+</code></pre>
+<hr />
+<h2 id="all-10-examples">All 10 Examples</h2>
+<h3 id="1-sr-latch-1-decider">1. SR Latch (1 decider)</h3>
+<pre><code class="language-text">circuit sr_latch(s, r, $S, $R, $L) (
+  let out = if { (s + r).$R == 0 &amp;&amp; ((s + r).$S || out.$L) } { $L: 1 }
+  return out
+)
+</code></pre>
+<h3 id="2-mod-60-clock-1-decider">2. Mod-60 Clock (1 decider)</h3>
+<pre><code class="language-text">let clock = if { clock.T &lt; 59 } { T: clock.T, T: 1 }
+return clock
+</code></pre>
+<h3 id="3-rising-edge-2-combinators">3. Rising Edge (2 combinators)</h3>
+<pre><code class="language-text">circuit rising(x) (
+  let prev = { x }
+  return if { x.S &amp;&amp; !prev.S } { E: 1 }
+)
+</code></pre>
+<h3 id="4-ema-n60-3-arithmetic">4. EMA (N=60) (3 arithmetic)</h3>
+<pre><code class="language-text">circuit ema(const N, x) (
+  let neg_avg = { *: acc.* / -N }
+  let acc = { acc + neg_avg + x }
+  return { *: acc.* / N }
+)
+</code></pre>
+<h3 id="5-21-bundle-latch-1-decider">5. 2.1 Bundle Latch (1 decider)</h3>
+<pre><code class="language-text">circuit bundle(data) (
+  let held = if { data.S } { all: data.* }
+    else { all: held.* }
+  return held
+)
+</code></pre>
+<h3 id="6-2nd-highest-1-selector">6. 2nd Highest (1 selector)</h3>
+<pre><code class="language-text">circuit runner_up(x) (
+  return { select(x, desc, 1) }
+)
+</code></pre>
+<h3 id="7-recipe-alternator-2-combinators">7. Recipe Alternator (2 combinators)</h3>
+<pre><code class="language-text">let recipes = { metallurgic-science-pack: 1, low-density-structure: 2 }
+let cur = if { recipes.* != 0 &amp;&amp; cur.* == 0 } { any: 1 }
+return cur
+</code></pre>
+<h3 id="8-rgb-ammo-lut-2-combinators">8. RGB Ammo LUT (2 combinators)</h3>
+<pre><code class="language-text">circuit ammo_bar(ammo) (
+  let lut = { red: 0xFF0000, pink: 0xFF5500, yellow: 0xFFFF00, green: 0x00FF00 }
+  return if {
+    (ammo.firearm-magazine &lt; 250 &amp;&amp; lut.* == lut.red)
+    || (ammo.firearm-magazine &gt;= 250 &amp;&amp; ammo.firearm-magazine &lt; 500 &amp;&amp; lut.* == lut.pink)
+    || (ammo.firearm-magazine &gt;= 500 &amp;&amp; ammo.firearm-magazine &lt; 750 &amp;&amp; lut.* == lut.yellow)
+    || (ammo.firearm-magazine &gt;= 750 &amp;&amp; lut.* == lut.green)
+  } { white: lut.* }
+)
+</code></pre>
+<h3 id="9-breathing-rgb-15-comb-2-combinators">9. Breathing RGB 1.5-comb (2 combinators)</h3>
+<pre><code class="language-text">let lut = {
+  red: 0x10000, green: 0x100, blue: 1,
+  R: -0x10000, G: -0x100, B: -1,
+  white: 255, black: -255,
+}
+let g = if {
+  lut.* == lut.white || lut.* == lut.black
+  || (g.white == 0x0000FF &amp;&amp; lut.* == lut.green) || (lut.* == g.green &amp;&amp; g.white &lt; 0x00FFFF)
+  || (g.white == 0x00FFFF &amp;&amp; lut.* == lut.B)     || (lut.* == g.B     &amp;&amp; g.white &gt; 0x00FF00)
+  || (g.white == 0x00FF00 &amp;&amp; lut.* == lut.red)   || (lut.* == g.red   &amp;&amp; g.white &lt; 0xFFFF00)
+  || (g.white == 0xFFFF00 &amp;&amp; lut.* == lut.G)     || (lut.* == g.G     &amp;&amp; g.white &gt; 0xFF0000)
+  || (g.white == 0xFF0000 &amp;&amp; lut.* == lut.blue)  || (lut.* == g.blue  &amp;&amp; g.white &lt; 0xFF00FF)
+  || (g.white == 0xFF00FF &amp;&amp; lut.* == lut.R)     || (lut.* == g.R     &amp;&amp; g.white &gt; 0x0000FF)
+} {
+  white: g.*,
+  *: lut.*,
+}
+return g
+</code></pre>
+<h3 id="10-asteroid-reprocessor-2-combinators">10. Asteroid Reprocessor (2 combinators)</h3>
+<pre><code class="language-text">circuit asteroid_reprocess(chunks) (
+  let lut = {
+    metallic-asteroid-reprocessing: 1,
+    carbonic-asteroid-reprocessing: 2,
+    oxide-asteroid-reprocessing: 3,
+  }
+  let g = chunks + out
+  let out = if {
+    (g.metallic-asteroid-chunk &gt; 100 &amp;&amp; ((g.metallic-asteroid-chunk &gt;= g.carbonic-asteroid-chunk &amp;&amp; g.oxide-asteroid-chunk &lt; 50) || (g.metallic-asteroid-chunk &gt;= g.oxide-asteroid-chunk &amp;&amp; g.carbonic-asteroid-chunk &lt; 50))
+      &amp;&amp; lut.* == lut.metallic-asteroid-reprocessing &amp;&amp; all(g &lt; 10000))
+    || (g.carbonic-asteroid-chunk &gt; 100 &amp;&amp; ((g.carbonic-asteroid-chunk &gt;= g.metallic-asteroid-chunk &amp;&amp; g.oxide-asteroid-chunk &lt; 50) || (g.carbonic-asteroid-chunk &gt;= g.oxide-asteroid-chunk &amp;&amp; g.metallic-asteroid-chunk &lt; 50))
+      &amp;&amp; lut.* == lut.carbonic-asteroid-reprocessing &amp;&amp; all(g &lt; 10000))
+    || (g.oxide-asteroid-chunk &gt; 100 &amp;&amp; ((g.oxide-asteroid-chunk &gt;= g.carbonic-asteroid-chunk &amp;&amp; g.metallic-asteroid-chunk &lt; 50) || (g.oxide-asteroid-chunk &gt;= g.metallic-asteroid-chunk &amp;&amp; g.carbonic-asteroid-chunk &lt; 50))
+      &amp;&amp; lut.* == lut.oxide-asteroid-reprocessing &amp;&amp; all(g &lt; 10000))
+    || (g.* &gt;= 10000 &amp;&amp; g.* &lt; 3000000)
+  } {
+    *: 10000,
+    *: g.*,
+  }
+  return out
+)
+</code></pre>
+
+</article>
+<script type="module" src="./_visle/shared/ml/microlighter.min.js"></script>
+</html>
