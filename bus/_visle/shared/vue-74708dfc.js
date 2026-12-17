@@ -23,6 +23,7 @@ var hasOwn = (val, key) => hasOwnProperty.call(val, key);
 var isArray = Array.isArray;
 var isMap = (val) => toTypeString(val) === "[object Map]";
 var isSet = (val) => toTypeString(val) === "[object Set]";
+var isDate = (val) => toTypeString(val) === "[object Date]";
 var isFunction = (val) => typeof val === "function";
 var isString = (val) => typeof val === "string";
 var isSymbol = (val) => typeof val === "symbol";
@@ -159,6 +160,94 @@ function shouldSetAsAttr(tagName, key) {
   if (key === "sandbox" && tagName === "IFRAME")
     return true;
   return false;
+}
+function looseCompareArrays(a, b, seen) {
+  if (a.length !== b.length)
+    return false;
+  let equal = true;
+  for (let i = 0;equal && i < a.length; i++)
+    equal = looseEqual(a[i], b[i], seen);
+  return equal;
+}
+function looseCompareCollections(a, b, seen) {
+  if (a.size !== b.size)
+    return false;
+  const candidates = Array.from(b);
+  const matched = new Uint8Array(candidates.length);
+  for (const item of a) {
+    let index = -1;
+    for (let i = 0;i < candidates.length; i++)
+      if (!matched[i] && looseEqual(item, candidates[i], seen)) {
+        index = i;
+        break;
+      }
+    if (index < 0)
+      return false;
+    matched[index] = 1;
+  }
+  return true;
+}
+function looseCompareObjects(a, b, seen) {
+  let aValidType = isMap(a);
+  let bValidType = isMap(b);
+  if (aValidType || bValidType)
+    return aValidType && bValidType ? looseCompareCollections(a, b, seen) : false;
+  aValidType = isSet(a);
+  bValidType = isSet(b);
+  if (aValidType || bValidType)
+    return aValidType && bValidType ? looseCompareCollections(a, b, seen) : false;
+  if (Object.keys(a).length !== Object.keys(b).length)
+    return false;
+  for (const key in a) {
+    const aHasKey = hasOwn(a, key);
+    const bHasKey = hasOwn(b, key);
+    if (aHasKey && !bHasKey || !aHasKey && bHasKey || !looseEqual(a[key], b[key], seen))
+      return false;
+  }
+  return toComparableString(a) === toComparableString(b);
+}
+function looseCompareNested(a, b, seen, compare) {
+  if (!seen)
+    seen = [/* @__PURE__ */ new Map, /* @__PURE__ */ new Map];
+  const [seenA, seenB] = seen;
+  if (seenA.has(a) || seenB.has(b))
+    return seenA.get(a) === b && seenB.get(b) === a;
+  seenA.set(a, b);
+  seenB.set(b, a);
+  const equal = compare(a, b, seen);
+  seenA.delete(a);
+  seenB.delete(b);
+  return equal;
+}
+function looseEqual(a, b, seen) {
+  if (a === b)
+    return true;
+  let aValidType = isDate(a);
+  let bValidType = isDate(b);
+  if (aValidType || bValidType)
+    return aValidType && bValidType ? a.getTime() === b.getTime() : false;
+  aValidType = isSymbol(a);
+  bValidType = isSymbol(b);
+  if (aValidType || bValidType)
+    return a === b;
+  aValidType = isArray(a);
+  bValidType = isArray(b);
+  if (aValidType || bValidType)
+    return aValidType && bValidType ? looseCompareNested(a, b, seen, looseCompareArrays) : false;
+  aValidType = isObject(a);
+  bValidType = isObject(b);
+  if (aValidType || bValidType) {
+    if (!aValidType || !bValidType)
+      return false;
+    return looseCompareNested(a, b, seen, looseCompareObjects);
+  }
+  return String(a) === String(b);
+}
+function looseIndexOf(arr, val) {
+  return arr.findIndex((item) => looseEqual(item, val));
+}
+function toComparableString(value) {
+  return Object.getPrototypeOf(value) === null && value[Symbol.toPrimitive] == null && typeof value.toString !== "function" && typeof value.valueOf !== "function" ? toTypeString(value) : String(value);
 }
 var isRef = (val) => {
   return !!(val && val["__v_isRef"] === true);
@@ -1834,6 +1923,10 @@ var jobsLength = 0;
 var flushIndex = 0;
 var postFlushIndex = 0;
 var resolvedPromise = /* @__PURE__ */ Promise.resolve();
+function nextTick(fn) {
+  const p = currentFlushPromise || resolvedPromise;
+  return fn ? p.then(this ? fn.bind(this) : fn) : p;
+}
 function findInsertionIndex(order, subOrder, queue, start, end) {
   while (start < end) {
     const middle = start + end >>> 1;
@@ -2138,6 +2231,10 @@ function markAsyncBoundary(instance) {
     0,
     0
   ];
+}
+function isTemplateRefKey(refs, key) {
+  let desc;
+  return !!((desc = Object.getOwnPropertyDescriptor(refs, key)) && !desc.configurable);
 }
 var isHydratingEnabled = false;
 var isHydrating = false;
@@ -2574,7 +2671,6 @@ var Static = Symbol.for("v-stc");
 var VaporSlot = Symbol.for("v-vps");
 var currentInstance = null;
 var getCurrentGenericInstance = () => currentInstance || currentRenderingInstance;
-var getCurrentInstance = () => currentInstance && !currentInstance.vapor ? currentInstance : currentRenderingInstance;
 var isInSSRComponentSetup = false;
 var setInSSRSetupState;
 var simpleSetCurrentInstance;
@@ -2834,6 +2930,160 @@ var vModelTextUpdate = (el, oldValue, value, trim, number, lazy) => {
       return;
   }
   el.value = newValue;
+};
+var vModelCheckboxInit = (el, set) => {
+  addEventListener(el, "change", () => {
+    const assign = set || el[assignKey];
+    const modelValue = el._modelValue;
+    const elementValue = getValue(el);
+    const checked = el.checked;
+    if (isArray(modelValue)) {
+      const index = looseIndexOf(modelValue, elementValue);
+      const found = index !== -1;
+      if (checked && !found)
+        assign(modelValue.concat(elementValue));
+      else if (!checked && found) {
+        const filtered = [...modelValue];
+        filtered.splice(index, 1);
+        assign(filtered);
+      }
+    } else if (isSet(modelValue)) {
+      const cloned = new Set(modelValue);
+      if (checked)
+        cloned.add(elementValue);
+      else
+        cloned.delete(elementValue);
+      assign(cloned);
+    } else
+      assign(getCheckboxValue(el, checked));
+  });
+};
+var vModelCheckboxUpdate = (el, oldValue, value, rawValue = getValue(el)) => {
+  el._modelValue = value;
+  let checked;
+  if (isArray(value))
+    checked = looseIndexOf(value, rawValue) > -1;
+  else if (isSet(value))
+    checked = value.has(rawValue);
+  else {
+    if (value === oldValue)
+      return;
+    checked = looseEqual(value, getCheckboxValue(el, true));
+  }
+  if (el.checked !== checked)
+    el.checked = checked;
+};
+var vModelSelectInit = (el, value, number, set) => {
+  el._modelValue = value;
+  addEventListener(el, "change", () => {
+    const selectedVal = Array.prototype.filter.call(el.options, (o) => o.selected).map((o) => number ? looseToNumber(getValue(o)) : getValue(o));
+    const multiple = el.multiple;
+    const assignedValue = multiple ? isSet(el._modelValue) ? new Set(selectedVal) : selectedVal : selectedVal[0];
+    const pending = el._pendingValue = [multiple, multiple ? isArray(assignedValue) ? selectedVal.slice() : selectedVal : assignedValue];
+    try {
+      (set || el[assignKey])(assignedValue);
+    } finally {
+      nextTick(() => {
+        if (el._pendingValue === pending)
+          el._pendingValue = undefined;
+      });
+    }
+  });
+};
+function isSameSelectValue(value, assignedValue, multiple) {
+  if (!multiple)
+    return looseEqual(value, assignedValue);
+  if (isArray(value))
+    return looseEqual(value, assignedValue);
+  if (isSet(value)) {
+    if (value.size !== assignedValue.length)
+      return false;
+    for (const item of assignedValue)
+      if (!value.has(item))
+        return false;
+    return true;
+  }
+  return false;
+}
+var vModelSetSelected = (el, value, number = false) => {
+  el._modelValue = value;
+  const pending = el._pendingValue;
+  el._pendingValue = undefined;
+  if (pending && pending[0] === el.multiple && isSameSelectValue(value, pending[1], pending[0]))
+    return;
+  setSelected(el, value, number);
+};
+function setSelected(el, value, number) {
+  const isMultiple = el.multiple;
+  const isArrayValue = isArray(value);
+  if (isMultiple && !isArrayValue && !isSet(value)) {
+    return;
+  }
+  for (let i = 0, l = el.options.length;i < l; i++) {
+    const option = el.options[i];
+    const optionValue = getValue(option);
+    if (isMultiple) {
+      if (isArrayValue) {
+        const optionType = typeof optionValue;
+        if (optionType === "string" || optionType === "number")
+          option.selected = value.some((v) => String(v) === String(optionValue));
+        else
+          option.selected = looseIndexOf(value, optionValue) > -1;
+      } else
+        option.selected = value.has(optionValue) || number && typeof optionValue === "string" && value.has(looseToNumber(optionValue));
+    } else if (looseEqual(getValue(option), value)) {
+      if (el.selectedIndex !== i)
+        el.selectedIndex = i;
+      return;
+    }
+  }
+  if (!isMultiple && el.selectedIndex !== -1)
+    el.selectedIndex = -1;
+}
+function getValue(el) {
+  return "_value" in el ? el._value : el.value;
+}
+function getCheckboxValue(el, checked) {
+  const key = checked ? "_trueValue" : "_falseValue";
+  if (key in el)
+    return el[key];
+  const attr = checked ? "true-value" : "false-value";
+  if (el.hasAttribute(attr))
+    return el.getAttribute(attr);
+  return checked;
+}
+var systemModifiers = [
+  "ctrl",
+  "shift",
+  "alt",
+  "meta"
+];
+var modifierGuards = {
+  stop: (e) => e.stopPropagation(),
+  prevent: (e) => e.preventDefault(),
+  self: (e) => e.target !== e.currentTarget,
+  ctrl: (e) => !e.ctrlKey,
+  shift: (e) => !e.shiftKey,
+  alt: (e) => !e.altKey,
+  meta: (e) => !e.metaKey,
+  left: (e) => ("button" in e) && e.button !== 0,
+  middle: (e) => ("button" in e) && e.button !== 1,
+  right: (e) => ("button" in e) && e.button !== 2,
+  exact: (e, modifiers) => systemModifiers.some((m) => e[`${m}Key`] && !modifiers.includes(m))
+};
+var withModifiers = (fn, modifiers) => {
+  if (!fn)
+    return fn;
+  const cache = fn._withMods || (fn._withMods = {});
+  const cacheKey = modifiers.join(".");
+  return cache[cacheKey] || (cache[cacheKey] = (event, ...args) => {
+    for (let i = 0;i < modifiers.length; i++) {
+      const guard = modifierGuards[modifiers[i]];
+      if (guard && guard(event, modifiers))
+        return;
+    }
+    return fn(event, ...args);
+  });
 };
 function normalizeContainer(container) {
   if (isString(container)) {
@@ -4549,6 +4799,32 @@ function setClass(el, value, isSVG = false, isNormalized = false) {
         el.className = value;
     }
   }
+}
+function setClassName(el, flags, cls, prefix = "", suffix = "") {
+  if (flags === el.$clsFlags)
+    return;
+  let value = prefix;
+  if (isString(cls)) {
+    if (flags & 1)
+      value += cls;
+  } else
+    for (let i = 0, bit = 1;i < cls.length; i++, bit <<= 1)
+      if (flags & bit)
+        value += cls[i];
+  if (!prefix && value.charCodeAt(0) === 32)
+    value = value.slice(1);
+  if (suffix)
+    value = value ? `${value} ${suffix}` : suffix;
+  if (el.$root || isHydrating$1)
+    setClass(el, value, false, true);
+  else {
+    el.$cls = value;
+    if (isTransitionEnabled$1)
+      patchClass(el, value, false);
+    else
+      el.className = value;
+  }
+  el.$clsFlags = flags;
 }
 function setClassIncremental(el, value, isNormalized = false) {
   const cacheKey = isApplyingFallthroughProps ? "$clsi$" : "$clsi";
@@ -6700,6 +6976,27 @@ function defineVaporComponent(comp, extraOptions) {
   comp.__vapor = true;
   return comp;
 }
+function getAsyncWrapperInner(instance) {
+  const frag = instance.block;
+  if (isDynamicFragment(frag) && frag.current !== undefined && instance.type.__asyncResolved)
+    return frag.nodes;
+}
+var refCleanups = /* @__PURE__ */ new WeakMap;
+function invalidatePendingRef(el) {
+  const c = refCleanups.get(el);
+  if (c && c.job) {
+    c.job.flags = c.job.flags | 4;
+    c.job = undefined;
+  }
+}
+function unsetRef(el) {
+  invalidatePendingRef(el);
+  const c = refCleanups.get(el);
+  if (c) {
+    c.fn();
+    c.fn = NOOP;
+  }
+}
 var vShowMountPending = Symbol("vShowMountPending");
 function cloneTemplate(n) {
   const scopeIds = currentRenderContext.slotScopeIds;
@@ -7314,6 +7611,225 @@ function createItemRef(item) {
   }
   return itemRef;
 }
+function getTemplateRefUpdateFragment(el) {
+  if (isDynamicFragment(el))
+    return el;
+  if (isAsyncComponentEnabled && isVaporComponent(el) && isAsyncWrapper(el))
+    return el.block;
+}
+function registerFragmentRefUpdate(el, state, reapply) {
+  const frag = getTemplateRefUpdateFragment(el);
+  const registeredFrag = state && state.registeredFrag;
+  if (frag && registeredFrag !== frag) {
+    if (isDynamicFragment(el)) {
+      let nestedFrag;
+      const onAsyncUpdate = () => {
+        const inner = frag.nodes;
+        if (isVaporComponent(inner) && inner.block === nestedFrag && !inner.isDeactivated && !inner.isUnmounted)
+          reapply();
+      };
+      const onUpdate = () => {
+        nestedFrag = syncNestedAsyncRefUpdate(frag, nestedFrag, onAsyncUpdate);
+        reapply();
+      };
+      (frag.u || (frag.u = [])).push(onUpdate);
+      onScopeDispose(() => {
+        remove(frag.u, onUpdate);
+        if (nestedFrag) {
+          remove(nestedFrag.u, onAsyncUpdate);
+          nestedFrag = undefined;
+        }
+        if (state)
+          state.registeredFrag = undefined;
+      });
+      nestedFrag = syncNestedAsyncRefUpdate(frag, undefined, onAsyncUpdate);
+    } else {
+      const onUpdate = () => {
+        if (isVaporComponent(el) && el.isDeactivated)
+          return;
+        reapply();
+      };
+      (frag.u || (frag.u = [])).push(onUpdate);
+      onScopeDispose(() => {
+        remove(frag.u, onUpdate);
+        if (state)
+          state.registeredFrag = undefined;
+      });
+    }
+    return frag;
+  }
+  return registeredFrag;
+}
+function syncNestedAsyncRefUpdate(frag, registeredFrag, onUpdate) {
+  const inner = frag.nodes;
+  const next = isAsyncComponentEnabled && isVaporComponent(inner) && isAsyncWrapper(inner) && isDynamicFragment(inner.block) ? inner.block : undefined;
+  if (next !== registeredFrag) {
+    if (registeredFrag)
+      remove(registeredFrag.u, onUpdate);
+    if (next)
+      (next.u || (next.u = [])).push(onUpdate);
+  }
+  return next;
+}
+function ensureCleanup(el) {
+  let cleanupRef = refCleanups.get(el);
+  if (!cleanupRef) {
+    refCleanups.set(el, cleanupRef = { fn: NOOP });
+    onScopeDispose(() => {
+      invalidatePendingRef(el);
+      cleanupRef.fn();
+      refCleanups.delete(el);
+    });
+  }
+  return cleanupRef;
+}
+function setStaticTemplateRef(el, ref, refFor, refKey) {
+  const instance = getScopeOwner();
+  const suspense = currentRenderContext.suspense;
+  setRef$1(instance, suspense, el, ref, undefined, refFor, refKey);
+  registerFragmentRefUpdate(el, undefined, () => {
+    setRef$1(instance, suspense, el, ref, ref, refFor, refKey);
+  });
+}
+function setRef$1(instance, suspense, el, ref, oldRef, refFor = false, refKey, oldRefKey) {
+  if (!instance || instance.isUnmounted)
+    return;
+  const setupState = null;
+  const refValue = getRefValue(el);
+  if (isInteropEnabled) {
+    const target = isFragment(el) && el.setRef ? el : refValue && isFragment(refValue) && refValue.setRef ? refValue : null;
+    if (target) {
+      target.setRef(instance, ref, refFor, refKey);
+      return;
+    }
+  }
+  const refs = instance.refs === EMPTY_OBJ ? instance.refs = {} : instance.refs;
+  const canSetSetupRef = NO;
+  const canSetRef = (ref, key) => {
+    if (false)
+      ;
+    if (key && isTemplateRefKey(refs, key))
+      return false;
+    return true;
+  };
+  if (oldRef != null && oldRef !== ref) {
+    invalidatePendingRef(el);
+    if (isString(oldRef)) {
+      refs[oldRef] = null;
+      if (false)
+        ;
+    } else if (isRef2(oldRef)) {
+      if (canSetRef(oldRef, oldRefKey))
+        oldRef.value = null;
+      if (oldRefKey)
+        refs[oldRefKey] = null;
+    } else if (isFunction(oldRef) && isDynamicFragment(el))
+      callWithErrorHandling(oldRef, instance, 12, [null, refs]);
+  } else if (oldRef != null && isDynamicFragment(el)) {
+    const cleanup = refCleanups.get(el);
+    if (!cleanup || cleanup.value !== refValue) {
+      if (isFunction(oldRef))
+        callWithErrorHandling(oldRef, instance, 12, [null, refs]);
+      else if (refFor)
+        unsetRef(el);
+    }
+  }
+  if (ref == null)
+    return;
+  if (isFunction(ref)) {
+    const invokeRefSetter = (value) => {
+      callWithErrorHandling(ref, instance, 12, [value, refs]);
+    };
+    invokeRefSetter(refValue);
+    const cleanup = ensureCleanup(el);
+    cleanup.fn = () => invokeRefSetter(null);
+    cleanup.value = refValue;
+  } else {
+    const _isString = isString(ref);
+    const _isRef = isRef2(ref);
+    if (_isString || _isRef) {
+      const getExisting = () => _isString ? refs[ref] : canSetRef(ref) || !refKey ? ref.value : refs[refKey];
+      const doSet = () => {
+        if (refFor) {
+          if (refValue == null)
+            return;
+          let existing = getExisting();
+          if (!isArray(existing)) {
+            existing = [refValue];
+            if (_isString) {
+              refs[ref] = existing;
+              if (false) {}
+            } else {
+              if (canSetRef(ref, refKey))
+                ref.value = existing;
+              if (refKey)
+                refs[refKey] = existing;
+            }
+          } else if (!existing.includes(refValue))
+            existing.push(refValue);
+        } else if (_isString) {
+          refs[ref] = refValue;
+          if (false)
+            ;
+        } else if (_isRef) {
+          if (canSetRef(ref, refKey))
+            ref.value = refValue;
+          if (refKey)
+            refs[refKey] = refValue;
+        } else if (false)
+          ;
+      };
+      const cleanup = ensureCleanup(el);
+      cleanup.fn = () => {
+        if (refFor) {
+          const existing = getExisting();
+          if (isArray(existing))
+            remove(existing, refValue);
+        } else if (_isString) {
+          refs[ref] = null;
+          if (false)
+            ;
+        } else if (_isRef) {
+          if (canSetRef(ref, refKey))
+            ref.value = null;
+          if (refKey)
+            refs[refKey] = null;
+        }
+      };
+      cleanup.value = refValue;
+      invalidatePendingRef(el);
+      if (refValue != null) {
+        const job = () => {
+          doSet();
+          if (cleanup.job === job)
+            cleanup.job = undefined;
+        };
+        cleanup.job = job;
+        queuePostRenderEffect(job, -1, suspense);
+      } else
+        doSet();
+    } else if (false)
+      ;
+  }
+}
+var getRefValue = (el) => {
+  if (isVaporComponent(el)) {
+    if (isAsyncComponentEnabled && isAsyncWrapper(el)) {
+      const inner = getAsyncWrapperInner(el);
+      if (inner === undefined)
+        return null;
+      return getRefValue(inner);
+    }
+    return getExposed(el);
+  } else if (isTeleportEnabled && isTeleportFragment(el))
+    return el.placeholder || null;
+  else if (isDynamicFragment(el)) {
+    if (isArray(el.nodes))
+      return null;
+    return getRefValue(el.nodes);
+  }
+  return el;
+};
 function ensureMounted(cb) {
   const instance = currentInstance;
   if (instance.isMounted)
@@ -7345,31 +7861,62 @@ var applyTextModel = (el, get, set, { trim, number, lazy } = {}) => {
     });
   });
 };
+var applyCheckboxModel = (el, get, set) => {
+  vModelCheckboxInit(el, set);
+  ensureMounted(() => {
+    let value;
+    renderEffect(() => {
+      const oldValue = value;
+      value = traverse(get());
+      if (!inOnce && (isArray(value) || isSet(value)))
+        trackDep(el._valueDep || (el._valueDep = new Dep), el, "_value");
+      vModelCheckboxUpdate(el, oldValue, value);
+    });
+  });
+};
+var applySelectModel = (el, get, set, modifiers) => {
+  const number = modifiers && modifiers.number;
+  vModelSelectInit(el, get(), number, set);
+  if (inOnce) {
+    ensureMounted(() => vModelSetSelected(el, get(), number));
+    return;
+  }
+  const update = () => vModelSetSelected(el, get(), number);
+  registerSelectUpdate(update);
+  ensureMounted(() => {
+    update();
+    renderEffect(() => traverse(get()));
+  });
+};
 // D:/bag/repos/tools/bunhost/node_modules/.bun/vue@3.6.0-rc.17+32a331c37879b8f1/node_modules/vue/dist/vue.runtime.esm-bundler.js
 if (false)
   ;
 export {
+  applyCheckboxModel,
+  applySelectModel,
   applyTextModel,
   child,
   computed2 as computed,
+  createComponent,
   createFor,
   createIf,
   createVaporApp,
   defineVaporComponent,
-  getCurrentInstance,
-  getCurrentScope,
   next,
+  nextTick,
   nthChild,
   on,
   onMounted,
-  onScopeDispose,
   onUnmounted,
+  reactive,
   ref,
   renderEffect,
   setAttr,
   setClass,
+  setClassName,
   setInsertionState,
   setProp,
+  setStaticTemplateRef,
   setStyle2 as setStyle,
   setText,
   setValue,
@@ -7379,5 +7926,6 @@ export {
   txt,
   unref,
   watch,
-  watchEffect
+  watchEffect,
+  withModifiers
 };
