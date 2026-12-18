@@ -1633,7 +1633,8 @@ function compile(source) {
           random: 2,
           stack_size: 1,
           rocket_capacity: 1,
-          quality: 3
+          quality: 3,
+          quality_transfer: 3
         }));
         if (arity.get(op) !== p.length || group(b, 1) !== b.length - 1)
           fail(b[0], "Invalid selector");
@@ -1644,18 +1645,39 @@ function compile(source) {
           if (!["asc", "desc"].includes(option(1).s))
             fail(option(1), "Expected asc or desc");
           behavior.select_max = option(1).s === "desc";
-          behavior.index_constant = integer(p[2]);
+          const idxNum = num(p[2]);
+          if (idxNum !== undefined)
+            behavior.index_constant = idxNum;
+          else
+            behavior.index_signal = signal(key(option(2)));
         }
         if (op === "count")
           behavior.count_signal = signal(key(option(1)));
         if (op === "random")
           behavior.random_update_interval = integer(p[1]);
+        const qualityStr = (tok) => {
+          if (!tok.s.startsWith('"'))
+            fail(tok, 'Expected quality string (e.g. "rare")');
+          return JSON.parse(tok.s);
+        };
         if (op === "quality") {
           behavior.operation = "quality-filter";
           behavior.quality_filter = {
-            quality: key(option(2)),
+            quality: qualityStr(option(2)),
             comparator: comparisons.get(option(1).s) ?? fail(option(1), "Expected comparison")
           };
+        }
+        if (op === "quality_transfer") {
+          behavior.operation = "quality-transfer";
+          const srcTok = option(1);
+          if (srcTok.s.startsWith('"')) {
+            behavior.select_quality_from_signal = false;
+            behavior.quality_source_static = { name: qualityStr(srcTok) };
+          } else {
+            behavior.select_quality_from_signal = true;
+            behavior.quality_source_signal = signal(key(srcTok));
+          }
+          behavior.quality_destination_signal = signal(key(option(2)));
         }
         return emit("selector", behavior, display(b));
       }
@@ -2660,6 +2682,60 @@ function evalSelector(behavior, r, g, tick) {
       const bucket = Math.floor(tick / interval);
       const chosen = entries[bucket % entries.length];
       addSig(res, chosen[0], chosen[1]);
+    }
+  } else if (op === "quality-filter") {
+    const qRank = {
+      normal: 0,
+      uncommon: 1,
+      rare: 2,
+      epic: 3,
+      legendary: 4
+    };
+    const qf = behavior.quality_filter;
+    const qName = typeof qf?.quality === "string" ? qf.quality : qf?.quality?.name ?? "normal";
+    const target = qRank[qName] ?? 0;
+    const qCmp = qf?.comparator ?? "=";
+    for (const [k, v] of entries) {
+      const at = k.lastIndexOf("@");
+      const q = at > 0 ? k.slice(at + 1) : "normal";
+      if (cmp(qRank[q] ?? 0, qCmp, target))
+        addSig(res, k, v);
+    }
+  } else if (op === "quality-transfer") {
+    const splitQ = (k) => {
+      const at = k.lastIndexOf("@");
+      return at > 0 ? [k.slice(0, at), k.slice(at + 1)] : [k, "normal"];
+    };
+    const withQ = (base, q) => q === "normal" ? base : `${base}@${q}`;
+    const fromSig = behavior.select_quality_from_signal === true;
+    const qualities = new Set;
+    if (fromSig) {
+      const src = behavior.quality_source_signal;
+      if (src) {
+        const srcBase = `${src.type ?? "item"}:${src.name}`;
+        for (const [k] of entries) {
+          const [base, q] = splitQ(k);
+          if (base === srcBase)
+            qualities.add(q);
+        }
+      }
+    } else {
+      const st = behavior.quality_source_static;
+      const qName = typeof st === "string" ? st : st?.name;
+      if (qName)
+        qualities.add(qName);
+    }
+    const dst = behavior.quality_destination_signal;
+    if (dst && qualities.size > 0) {
+      const dstBase = `${dst.type ?? "item"}:${dst.name}`;
+      const isEach = dstBase === EACH;
+      for (const [k, v] of entries) {
+        const [base] = splitQ(k);
+        if (isEach || base === dstBase) {
+          for (const q of qualities)
+            addSig(res, withQ(base, q), v);
+        }
+      }
     }
   } else {
     mergeInto(res, combined);
@@ -21766,7 +21842,7 @@ var __visleChild = /* @__PURE__ */ _defineVaporComponent({
           return "punctuation";
         if (stream.match(/\b(?:fn|circuit|let|return|if|else|for|in|const|true|false)\b/))
           return "keyword";
-        if (stream.match(/\b(?:select|count|random|stack_size|rocket_capacity|quality)\b/))
+        if (stream.match(/\b(?:select|count|random|stack_size|rocket_capacity|quality|quality_transfer)\b/))
           return "function.variableName";
         if (stream.match(/\b(?:any|all|asc|desc)\b/))
           return "atom";
@@ -22436,14 +22512,16 @@ var t14 = _template4('<div class="flex items-center gap-1.5 bg-[#1d1d20] border 
 var t15 = _template4('<div class="grid gap-1"><div class="text-[10px] uppercase tracking-wider text-[#f5b83d]"> Else outputs · 2.1 </div><div class="flex flex-wrap gap-1.5"></div>');
 var t16 = _template4('<div class="grid gap-2"><div class="grid gap-1"><div class="text-[10px] uppercase tracking-wider text-[#9aa3b2]"> Conditions </div></div><div class="flex flex-wrap gap-4"><div class="grid gap-1"><div class="text-[10px] uppercase tracking-wider text-[#9aa3b2]"> Outputs </div><div class="flex flex-wrap gap-1.5"></div></div></div>');
 var t17 = _template4("<!-- SELECTOR COMBINATOR -->", 2);
-var t18 = _template4('<div class="flex flex-wrap items-center gap-2 bg-[#1d1d20] border border-[#3d3c3f] rounded p-2.5 font-mono text-[11px]"><span class="px-2 py-0.5 rounded bg-[#2d2c30] border border-[#52504c] text-[#72b6ff] font-bold"> </span>');
-var t19 = _template4("<!-- ENTITY / CHEST -->", 2);
-var t20 = _template4('<button class="text-[11px] text-[#9aa3b2] hover:text-white cursor-pointer"> Clear </button>');
-var t21 = _template4('<div class="flex items-center gap-1.5 rounded bg-[#1d1d20] border border-[#3d3c3f] px-1.5 py-1"><!><span class="text-[11px] font-mono"> </span><input type=number class="w-20 rounded bg-[#141417] border border-[#3a3a40] px-1.5 py-0.5 text-right font-mono text-[11px]"><button class="text-[#7c828d] hover:text-[#ff8b85] px-0.5 cursor-pointer"> × </button>');
-var t222 = _template4('<div class="grid gap-2"><div class="flex items-center justify-between"><span class="text-[10px] uppercase tracking-wider text-[#9aa3b2]"> Live emitted signals / chest contents </span></div><div class="flex flex-wrap gap-1.5"></div><form class="flex items-center gap-1.5"><input placeholder="Add item/signal (e.g. iron-plate)" class="w-52 rounded bg-[#141417] border border-[#3a3a40] px-2 py-1 font-mono text-[11px] focus:outline-none focus:border-[#f5b83d]"><input type=number class="w-20 rounded bg-[#141417] border border-[#3a3a40] px-1.5 py-1 text-right font-mono text-[11px]"><button type=submit class="px-2 py-1 rounded bg-[#36353a] hover:bg-[#44434a] border border-[#525055] text-[11px] cursor-pointer"> + Add </button></form><pre class="max-h-32 overflow-auto rounded bg-[#151518] border border-[#323237] p-2 text-[10px] font-mono text-[#b8c0cc]"> ');
-var t232 = _template4('<span class="text-[11px] text-[#666b75] self-center">—', 2);
-var t24 = _template4('<div class="grid grid-cols-1 md:grid-cols-3 gap-2 pt-2 border-t border-[#3c3b3e]"><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#ff7b72]">INPUT RED</span><div class="flex flex-wrap gap-1 min-h-[28px]"></div></div><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#5cd675]">INPUT GREEN</span><div class="flex flex-wrap gap-1 min-h-[28px]"></div></div><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#f5b83d]">OUTPUT</span><div class="flex flex-wrap gap-1 min-h-[28px]">');
-var t25 = _template4('<div class="h-full overflow-auto bg-[#232326] text-[#e4e7ec] p-2.5 text-xs"><div class="rounded border border-[#4c4a48] bg-[#2a292c] shadow-inner overflow-hidden"><!-- Factorio beveled header --><div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#333235] border-b border-[#4c4a48]"><div class="flex items-center gap-2 min-w-0"><span class="font-semibold text-[#ffe6c0] truncate"> </span><span class="text-[11px] font-mono text-[#9aa3b2]"> </span><span class="text-[10px] px-1.5 py-0.5 rounded bg-[#232225] border border-[#494745] text-[#c7c2ba]"> </span></div><button> </button></div><div class="p-3 grid gap-3"><!-- CONSTANT COMBINATOR --><!><!-- LIVE READOUTS -->', 1);
+var t18 = _template4(" ");
+var t19 = _template4("<span>→", 2);
+var t20 = _template4('<div class="flex flex-wrap items-center gap-2 bg-[#1d1d20] border border-[#3d3c3f] rounded p-2.5 font-mono text-[11px]"><span class="px-2 py-0.5 rounded bg-[#2d2c30] border border-[#52504c] text-[#72b6ff] font-bold"> </span>');
+var t21 = _template4("<!-- ENTITY / CHEST -->", 2);
+var t222 = _template4('<button class="text-[11px] text-[#9aa3b2] hover:text-white cursor-pointer"> Clear </button>');
+var t232 = _template4('<div class="flex items-center gap-1.5 rounded bg-[#1d1d20] border border-[#3d3c3f] px-1.5 py-1"><!><span class="text-[11px] font-mono"> </span><input type=number class="w-20 rounded bg-[#141417] border border-[#3a3a40] px-1.5 py-0.5 text-right font-mono text-[11px]"><button class="text-[#7c828d] hover:text-[#ff8b85] px-0.5 cursor-pointer"> × </button>');
+var t24 = _template4('<div class="grid gap-2"><div class="flex items-center justify-between"><span class="text-[10px] uppercase tracking-wider text-[#9aa3b2]"> Live emitted signals / chest contents </span></div><div class="flex flex-wrap gap-1.5"></div><form class="flex items-center gap-1.5"><input placeholder="Add item/signal (e.g. iron-plate)" class="w-52 rounded bg-[#141417] border border-[#3a3a40] px-2 py-1 font-mono text-[11px] focus:outline-none focus:border-[#f5b83d]"><input type=number class="w-20 rounded bg-[#141417] border border-[#3a3a40] px-1.5 py-1 text-right font-mono text-[11px]"><button type=submit class="px-2 py-1 rounded bg-[#36353a] hover:bg-[#44434a] border border-[#525055] text-[11px] cursor-pointer"> + Add </button></form><pre class="max-h-32 overflow-auto rounded bg-[#151518] border border-[#323237] p-2 text-[10px] font-mono text-[#b8c0cc]"> ');
+var t25 = _template4('<span class="text-[11px] text-[#666b75] self-center">—', 2);
+var t26 = _template4('<div class="grid grid-cols-1 md:grid-cols-3 gap-2 pt-2 border-t border-[#3c3b3e]"><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#ff7b72]">INPUT RED</span><div class="flex flex-wrap gap-1 min-h-[28px]"></div></div><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#5cd675]">INPUT GREEN</span><div class="flex flex-wrap gap-1 min-h-[28px]"></div></div><div class="grid gap-1"><span class="text-[10px] font-mono font-bold tracking-wider text-[#f5b83d]">OUTPUT</span><div class="flex flex-wrap gap-1 min-h-[28px]">');
+var t27 = _template4('<div class="h-full overflow-auto bg-[#232326] text-[#e4e7ec] p-2.5 text-xs"><div class="rounded border border-[#4c4a48] bg-[#2a292c] shadow-inner overflow-hidden"><!-- Factorio beveled header --><div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#333235] border-b border-[#4c4a48]"><div class="flex items-center gap-2 min-w-0"><span class="font-semibold text-[#ffe6c0] truncate"> </span><span class="text-[11px] font-mono text-[#9aa3b2]"> </span><span class="text-[10px] px-1.5 py-0.5 rounded bg-[#232225] border border-[#494745] text-[#c7c2ba]"> </span></div><button> </button></div><div class="p-3 grid gap-3"><!-- CONSTANT COMBINATOR --><!><!-- LIVE READOUTS -->', 1);
 var __visleChild4 = /* @__PURE__ */ _defineVaporComponent4({
   __name: "CombinatorInspector",
   props: {
@@ -22550,15 +22628,15 @@ var __visleChild4 = /* @__PURE__ */ _defineVaporComponent4({
       ...props.node.props ? { props: props.node.props } : {},
       control_behavior: props.node.behavior
     }, null, 2));
-    const n167 = t25();
-    let p0 = _next2(_child3(_child3(n167)));
+    const n185 = t27();
+    let p0 = _next2(_child3(_child3(n185)));
     const n6 = _child3(p0);
     const n0 = _child3(n6);
     const n1 = _next2(n0);
     const n2 = _next2(n1);
     const n7 = _next2(n6);
-    const n166 = _next2(p0);
-    const n165 = _next2(_child3(n166));
+    const n184 = _next2(p0);
+    const n183 = _next2(_child3(n184));
     const x0 = _txt3(n0);
     const x1 = _txt3(n1);
     const x2 = _txt3(n2);
@@ -22585,7 +22663,7 @@ var __visleChild4 = /* @__PURE__ */ _defineVaporComponent4({
       ]);
       _setText3(x7, _toDisplayString3(_pinned ? "★ Watched" : "☆ Watch"));
     });
-    _setInsertionState3(n166, n165);
+    _setInsertionState3(n184, n183);
     const n8 = _createIf3(() => __props.node.kind === "const", () => {
       const n28 = t33();
       const n15 = _child3(n28);
@@ -22820,152 +22898,181 @@ var __visleChild4 = /* @__PURE__ */ _defineVaporComponent4({
       return [n59, n101];
     }, () => _createIf3(() => __props.node.kind === "selector", () => {
       const n103 = t17();
-      const n120 = t18();
-      const n104 = _child3(n120);
+      const n138 = t20();
+      const n104 = _child3(n138);
       const x104 = _txt3(n104);
       _renderEffect3(() => _setText3(x104, _toDisplayString3(__props.node.behavior.operation)));
-      _setInsertionState3(n120, 1);
+      _setInsertionState3(n138, 1);
       const n105 = _createIf3(() => __props.node.behavior.operation === "select", () => {
-        const n107 = t9();
-        const x107 = _txt3(n107);
-        _renderEffect3(() => {
-          const _node_behavior = __props.node.behavior;
-          _setText3(x107, _toDisplayString3(_node_behavior.select_max === false ? "min / asc" : "max / desc") + " [" + _toDisplayString3(_node_behavior.index_constant ?? 0) + "] ");
-        });
-        return n107;
-      });
-      _setInsertionState3(n120, 2);
-      const n108 = _createIf3(() => __props.node.behavior.random_update_interval, () => {
-        const n110 = t9();
-        const x110 = _txt3(n110);
-        _renderEffect3(() => _setText3(x110, " interval: " + _toDisplayString3(__props.node.behavior.random_update_interval) + "t "));
-        return n110;
-      });
-      _setInsertionState3(n120, 3);
-      const n111 = _createIf3(() => __props.node.behavior.quality_filter, () => {
         const n113 = t9();
-        const x113 = _txt3(n113);
-        _renderEffect3(() => _setText3(x113, " quality: " + _toDisplayString3(JSON.stringify(__props.node.behavior.quality_filter))));
+        const n107 = _child3(n113, true);
+        _renderEffect3(() => _setText3(n107, _toDisplayString3(__props.node.behavior.select_max === false ? "min / asc" : "max / desc") + " "));
+        _setInsertionState3(n113, 1);
+        const n108 = _createIf3(() => !__props.node.behavior.index_signal, () => {
+          const n111 = t18();
+          _renderEffect3(() => _setText3(n111, " [" + _toDisplayString3(__props.node.behavior.index_constant ?? 0) + "] "));
+          return n111;
+        }, null, 2);
         return n113;
       });
-      _setInsertionState3(n120, 4);
-      const n114 = _createIf3(() => __props.node.behavior.count_signal, () => {
-        const n116 = _createComponent(SignalSlot_default, {
+      _setInsertionState3(n138, 2);
+      const n114 = _createIf3(() => __props.node.behavior.random_update_interval, () => {
+        const n116 = t9();
+        const x116 = _txt3(n116);
+        _renderEffect3(() => _setText3(x116, " interval: " + _toDisplayString3(__props.node.behavior.random_update_interval) + "t "));
+        return n116;
+      });
+      _setInsertionState3(n138, 3);
+      const n117 = _createIf3(() => __props.node.behavior.quality_filter, () => {
+        const n119 = t9();
+        const x119 = _txt3(n119);
+        _renderEffect3(() => _setText3(x119, " quality: " + _toDisplayString3(JSON.stringify(__props.node.behavior.quality_filter))));
+        return n119;
+      });
+      _setInsertionState3(n138, 4);
+      const n120 = _createIf3(() => __props.node.behavior.operation === "quality-transfer", () => {
+        const n122 = _createIf3(() => __props.node.behavior.select_quality_from_signal && __props.node.behavior.quality_source_signal, () => {
+          const n124 = _createComponent(SignalSlot_default, {
+            "sig-key": () => _unref(sigKey)(__props.node.behavior.quality_source_signal),
+            icons: () => __props.icons,
+            size: "sm"
+          });
+          return n124;
+        }, () => _createIf3(() => __props.node.behavior.quality_source_static, () => {
+          const n126 = t9();
+          const x126 = _txt3(n126);
+          _renderEffect3(() => _setText3(x126, ' "' + _toDisplayString3(__props.node.behavior.quality_source_static.name) + '" '));
+          return n126;
+        }), 5133);
+        const n128 = t19();
+        const n129 = _createIf3(() => __props.node.behavior.quality_destination_signal, () => {
+          const n131 = _createComponent(SignalSlot_default, {
+            "sig-key": () => _unref(sigKey)(__props.node.behavior.quality_destination_signal),
+            icons: () => __props.icons,
+            size: "sm"
+          });
+          return n131;
+        });
+        return [n122, n128, n129];
+      }, null, 2);
+      _setInsertionState3(n138, 5);
+      const n132 = _createIf3(() => __props.node.behavior.count_signal, () => {
+        const n134 = _createComponent(SignalSlot_default, {
           "sig-key": () => _unref(sigKey)(__props.node.behavior.count_signal),
           icons: () => __props.icons,
           size: "sm"
         });
-        return n116;
+        return n134;
       });
-      _setInsertionState3(n120, 5);
-      const n117 = _createIf3(() => __props.node.behavior.index_signal, () => {
-        const n119 = _createComponent(SignalSlot_default, {
+      _setInsertionState3(n138, 6);
+      const n135 = _createIf3(() => __props.node.behavior.index_signal, () => {
+        const n137 = _createComponent(SignalSlot_default, {
           "sig-key": () => _unref(sigKey)(__props.node.behavior.index_signal),
           icons: () => __props.icons,
           size: "sm"
         });
-        return n119;
+        return n137;
       });
-      return [n103, n120];
+      return [n103, n138];
     }, () => _createIf3(() => __props.node.kind === "entity", () => {
-      const n122 = t19();
-      const n140 = t222();
-      const n126 = _child3(n140);
-      const n135 = _next2(n126);
-      const n138 = _next2(n135);
-      const n136 = _child3(n138);
-      const n137 = _next2(n136);
-      const n139 = _next2(n138);
-      _setInsertionState3(n126, 1);
-      const n123 = _createIf3(() => entityOverrideEntries.value.length, () => {
-        const n125 = t20();
-        _on2(n125, "click", () => emit("update:override", undefined));
-        return n125;
+      const n140 = t21();
+      const n158 = t24();
+      const n144 = _child3(n158);
+      const n153 = _next2(n144);
+      const n156 = _next2(n153);
+      const n154 = _child3(n156);
+      const n155 = _next2(n154);
+      const n157 = _next2(n156);
+      _setInsertionState3(n144, 1);
+      const n141 = _createIf3(() => entityOverrideEntries.value.length, () => {
+        const n143 = t222();
+        _on2(n143, "click", () => emit("update:override", undefined));
+        return n143;
       });
-      _setInsertionState3(n135);
-      const n127 = _createFor2(() => entityOverrideEntries.value, (_for_item0) => {
-        const n134 = t21();
-        const n133 = _child3(n134);
-        const n130 = _next2(n133);
-        const n131 = _next2(n130);
-        const n132 = _next2(n131);
-        _setInsertionState3(n134, n133);
-        const n129 = _createComponent(SignalSlot_default, {
+      _setInsertionState3(n153);
+      const n145 = _createFor2(() => entityOverrideEntries.value, (_for_item0) => {
+        const n152 = t232();
+        const n151 = _child3(n152);
+        const n148 = _next2(n151);
+        const n149 = _next2(n148);
+        const n150 = _next2(n149);
+        _setInsertionState3(n152, n151);
+        const n147 = _createComponent(SignalSlot_default, {
           "sig-key": () => _for_item0.value[0],
           icons: () => __props.icons,
           size: "sm"
         });
-        const x130 = _txt3(n130);
-        _on2(n131, "change", ($event) => setEntityVal(_for_item0.value[0], Number($event.target.value)));
-        _on2(n132, "click", () => removeEntityKey(_for_item0.value[0]));
+        const x148 = _txt3(n148);
+        _on2(n149, "change", ($event) => setEntityVal(_for_item0.value[0], Number($event.target.value)));
+        _on2(n150, "click", () => removeEntityKey(_for_item0.value[0]));
         _renderEffect3(() => {
-          _setText3(x130, _toDisplayString3(shortName(_for_item0.value[0])));
-          _setValue(n131, _for_item0.value[1]);
-        });
-        return n134;
-      }, ([k, v]) => k, 9);
-      _on2(n138, "submit", _withModifiers2(() => addOverrideSignal(false), ["prevent"]));
-      const x139 = _txt3(n139);
-      _renderEffect3(() => _setText3(x139, _toDisplayString3(entityJson.value)));
-      _applyTextModel(n136, () => newSig.value, (_value) => newSig.value = _value);
-      _applyTextModel(n137, () => newCount.value, (_value) => newCount.value = _value, { number: true });
-      return [n122, n140];
-    }, null, 2), 3854), 2574), 1038), 781);
-    _setInsertionState3(n166, 3);
-    const n141 = _createIf3(() => __props.simState, () => {
-      const n164 = t24();
-      let p0 = _child3(n164);
-      const n149 = _next2(_child3(p0));
-      const n156 = _next2(_child3(p0 = _next2(p0)));
-      const n163 = _next2(_child3(p0 = _next2(p0)));
-      _setInsertionState3(n149);
-      const n143 = _createFor2(() => inRed.value, (_for_item0) => {
-        const n145 = _createComponent(SignalSlot_default, {
-          "sig-key": () => _for_item0.value[0],
-          count: () => _for_item0.value[1],
-          icons: () => __props.icons,
-          size: "sm"
-        });
-        return n145;
-      }, ([k, v]) => k, 2);
-      _setInsertionState3(n149, 1);
-      const n146 = _createIf3(() => !inRed.value.length, () => {
-        const n148 = t232();
-        return n148;
-      });
-      _setInsertionState3(n156);
-      const n150 = _createFor2(() => inGreen.value, (_for_item0) => {
-        const n152 = _createComponent(SignalSlot_default, {
-          "sig-key": () => _for_item0.value[0],
-          count: () => _for_item0.value[1],
-          icons: () => __props.icons,
-          size: "sm"
+          _setText3(x148, _toDisplayString3(shortName(_for_item0.value[0])));
+          _setValue(n149, _for_item0.value[1]);
         });
         return n152;
-      }, ([k, v]) => k, 2);
-      _setInsertionState3(n156, 1);
-      const n153 = _createIf3(() => !inGreen.value.length, () => {
-        const n155 = t232();
-        return n155;
-      });
-      _setInsertionState3(n163);
-      const n157 = _createFor2(() => outSigs.value, (_for_item0) => {
-        const n159 = _createComponent(SignalSlot_default, {
+      }, ([k, v]) => k, 9);
+      _on2(n156, "submit", _withModifiers2(() => addOverrideSignal(false), ["prevent"]));
+      const x157 = _txt3(n157);
+      _renderEffect3(() => _setText3(x157, _toDisplayString3(entityJson.value)));
+      _applyTextModel(n154, () => newSig.value, (_value) => newSig.value = _value);
+      _applyTextModel(n155, () => newCount.value, (_value) => newCount.value = _value, { number: true });
+      return [n140, n158];
+    }, null, 2), 3854), 2574), 1038), 781);
+    _setInsertionState3(n184, 3);
+    const n159 = _createIf3(() => __props.simState, () => {
+      const n182 = t26();
+      let p0 = _child3(n182);
+      const n167 = _next2(_child3(p0));
+      const n174 = _next2(_child3(p0 = _next2(p0)));
+      const n181 = _next2(_child3(p0 = _next2(p0)));
+      _setInsertionState3(n167);
+      const n161 = _createFor2(() => inRed.value, (_for_item0) => {
+        const n163 = _createComponent(SignalSlot_default, {
           "sig-key": () => _for_item0.value[0],
           count: () => _for_item0.value[1],
           icons: () => __props.icons,
           size: "sm"
         });
-        return n159;
+        return n163;
       }, ([k, v]) => k, 2);
-      _setInsertionState3(n163, 1);
-      const n160 = _createIf3(() => !outSigs.value.length, () => {
-        const n162 = t232();
-        return n162;
+      _setInsertionState3(n167, 1);
+      const n164 = _createIf3(() => !inRed.value.length, () => {
+        const n166 = t25();
+        return n166;
       });
-      return n164;
+      _setInsertionState3(n174);
+      const n168 = _createFor2(() => inGreen.value, (_for_item0) => {
+        const n170 = _createComponent(SignalSlot_default, {
+          "sig-key": () => _for_item0.value[0],
+          count: () => _for_item0.value[1],
+          icons: () => __props.icons,
+          size: "sm"
+        });
+        return n170;
+      }, ([k, v]) => k, 2);
+      _setInsertionState3(n174, 1);
+      const n171 = _createIf3(() => !inGreen.value.length, () => {
+        const n173 = t25();
+        return n173;
+      });
+      _setInsertionState3(n181);
+      const n175 = _createFor2(() => outSigs.value, (_for_item0) => {
+        const n177 = _createComponent(SignalSlot_default, {
+          "sig-key": () => _for_item0.value[0],
+          count: () => _for_item0.value[1],
+          icons: () => __props.icons,
+          size: "sm"
+        });
+        return n177;
+      }, ([k, v]) => k, 2);
+      _setInsertionState3(n181, 1);
+      const n178 = _createIf3(() => !outSigs.value.length, () => {
+        const n180 = t25();
+        return n180;
+      });
+      return n182;
     });
-    return n167;
+    return n185;
   }
 });
 var CombinatorInspector_default = __visleChild4;
@@ -22976,7 +23083,7 @@ import { child as _child4, next as _next3, nthChild as _nthChild2, on as _on3, t
 import { computed as computed5, reactive } from "vue";
 var t05 = _template5('<div class="text-[11px] text-[#68707d] italic"> No circuit input wires ', 2);
 var t110 = _template5('<div class="flex items-center gap-1"><!><span class="font-mono text-[11px] truncate flex-1 text-[#cfd6e0]"> </span><input type=number class="w-16 rounded bg-[#111215] border border-[#32353f] px-1.5 py-0.5 text-right font-mono text-[11px] focus:outline-none focus:border-[#f5b83d]"><button title="Toggle 0 / 1"> </button><button class="px-1.5 py-0.5 rounded bg-[#141518] hover:bg-[#2a2d35] border border-[#32353f] text-[10px] text-[#f5b83d] cursor-pointer" title="Pulse 1 for 1 tick"> ⚡ </button>');
-var t26 = _template5('<div class="rounded bg-[#1b1d22] border border-[#2e313a] p-1.5 grid gap-1.5"><div class="font-mono text-[11px] font-semibold text-[#72b6ff]"> </div><!><form class="flex items-center gap-1 pt-0.5"><input placeholder="+ signal" class="flex-1 min-w-0 rounded bg-[#111215] border border-[#2c2f38] px-1.5 py-0.5 font-mono text-[10px] focus:outline-none focus:border-[#f5b83d]"><button type=submit class="px-1.5 py-0.5 rounded bg-[#262932] hover:bg-[#323642] text-[10px] cursor-pointer"> + </button></form>');
+var t28 = _template5('<div class="rounded bg-[#1b1d22] border border-[#2e313a] p-1.5 grid gap-1.5"><div class="font-mono text-[11px] font-semibold text-[#72b6ff]"> </div><!><form class="flex items-center gap-1 pt-0.5"><input placeholder="+ signal" class="flex-1 min-w-0 rounded bg-[#111215] border border-[#2c2f38] px-1.5 py-0.5 font-mono text-[10px] focus:outline-none focus:border-[#f5b83d]"><button type=submit class="px-1.5 py-0.5 rounded bg-[#262932] hover:bg-[#323642] text-[10px] cursor-pointer"> + </button></form>');
 var t34 = _template5('<div class="text-[11px] text-[#68707d] italic"> None ', 2);
 var t43 = _template5('<span class="text-[9px] font-mono px-1 rounded bg-[#f5b83d]/20 text-[#ffd875]" title="Live override active"> edited ');
 var t53 = _template5("<button> </button>");
@@ -23119,7 +23226,7 @@ var __visleChild5 = /* @__PURE__ */ _defineVaporComponent5({
     }, null, 33);
     _setInsertionState4(n29, 2);
     const n13 = _createFor3(() => wireSignals.value, (_for_item0) => {
-      const n28 = t26();
+      const n28 = t28();
       const n15 = _child4(n28);
       const n27 = _next3(n15);
       const n26 = _next3(n27);
@@ -23304,6 +23411,7 @@ var TWO_SIDED = new Set([
 function sigToBus(s) {
   if (!s?.name)
     return "0";
+  const q = s.quality && s.quality !== "normal" ? `@${s.quality}` : "";
   const type = s.type ?? "item";
   if (type === "virtual") {
     if (s.name === "signal-each")
@@ -23315,28 +23423,28 @@ function sigToBus(s) {
     if (s.name.startsWith("signal-")) {
       const bare = s.name.slice(7);
       if (AUTO_VIRTUAL.test(bare))
-        return bare;
+        return bare + q;
     }
-    return `virtual::${s.name}`;
+    return `virtual::${s.name}${q}`;
   }
   if (type === "item") {
     const inferred = signal(s.name);
     if (!inferred.type && inferred.name === s.name)
-      return s.name;
-    return `item::${s.name}`;
+      return s.name + q;
+    return `item::${s.name}${q}`;
   }
   if (type === "fluid") {
     const inferred = signal(s.name);
     if (inferred.type === "fluid" && inferred.name === s.name)
-      return s.name;
-    return `fluid::${s.name}`;
+      return s.name + q;
+    return `fluid::${s.name}${q}`;
   }
   if (type === "recipe") {
     if (s.name.endsWith("-reprocessing"))
-      return s.name;
-    return `recipe::${s.name}`;
+      return s.name + q;
+    return `recipe::${s.name}${q}`;
   }
-  return `${type}::${s.name}`;
+  return `${type}::${s.name}${q}`;
 }
 function fmtVal(v) {
   if (typeof v === "boolean" || typeof v === "number")
@@ -23566,7 +23674,7 @@ function decompileBlueprint(bp, opts = {}) {
       let call = `select(${net}, desc, 0)`;
       if (op === "select") {
         const dir = cb.select_max === false ? "asc" : "desc";
-        const idx = asNum(cb.index_constant, 0);
+        const idx = cb.index_signal ? sigToBus(cb.index_signal) : String(asNum(cb.index_constant, 0));
         call = `select(${net}, ${dir}, ${idx})`;
       } else if (op === "count") {
         call = `count(${net}, ${sigToBus(cb.count_signal)})`;
@@ -23578,7 +23686,13 @@ function decompileBlueprint(bp, opts = {}) {
         call = `rocket_capacity(${net})`;
       } else if (op === "quality-filter") {
         const qf = cb.quality_filter ?? {};
-        call = `quality(${net}, ${COMP_MAP[qf.comparator ?? "="] ?? "=="}, ${qf.quality ?? "normal"})`;
+        const qName = typeof qf.quality === "string" ? qf.quality : qf.quality?.name ?? "normal";
+        call = `quality(${net}, ${COMP_MAP[qf.comparator ?? "="] ?? "=="}, ${JSON.stringify(qName)})`;
+      } else if (op === "quality-transfer") {
+        const st = cb.quality_source_static;
+        const src = cb.select_quality_from_signal === true ? sigToBus(cb.quality_source_signal) : JSON.stringify(typeof st === "string" ? st : st?.name ?? "normal");
+        const dst = sigToBus(cb.quality_destination_signal);
+        call = `quality_transfer(${net}, ${src}, ${dst})`;
       } else {
         warnings.push(`Selector operation "${op}" on #${id} approximated`);
       }
@@ -23648,7 +23762,7 @@ function decompileBlueprint(bp, opts = {}) {
 // src/components/ImportModal.vue
 var t06 = _template6("<option> ");
 var t111 = _template6('<select class="rounded bg-[#121316] border border-[#32353d] px-2 py-1 text-xs"></select>');
-var t27 = _template6('<p class="text-xs text-[#ff8b85] bg-[#2c1718] border border-[#5c2828] rounded px-3 py-2 font-mono"> ');
+var t29 = _template6('<p class="text-xs text-[#ff8b85] bg-[#2c1718] border border-[#5c2828] rounded px-3 py-2 font-mono"> ');
 var t35 = _template6("<span class=text-[#f5b83d]> ");
 var t44 = _template6('<div class="grid gap-1.5"><div class="flex items-center justify-between text-[11px] text-[#9aa3b2]"><span> </span></div><pre class="max-h-56 overflow-auto rounded bg-[#121316] border border-[#2c2f37] p-2.5 text-[11px] font-mono text-[#cfd6e0] leading-5"> ');
 var t54 = _template6('<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div class="w-full max-w-2xl rounded-lg bg-[#1e2025] border border-[#3a3d46] shadow-2xl grid gap-3 p-4 text-[#e4e7ec]"><div class="flex items-center justify-between"><h2 class="font-semibold text-sm tracking-wide"> Import Factorio 2.0 / 2.1 Blueprint </h2><button class="text-[#9aa3b2] hover:text-white px-2 py-0.5 text-sm cursor-pointer"> ✕ </button></div><textarea rows=4 spellcheck=false placeholder="Paste a 0eN... blueprint or blueprint book string here" class="w-full rounded bg-[#121316] border border-[#32353d] p-2.5 text-xs font-mono text-[#e2e6ec] focus:outline-none focus:border-[#f5b83d] resize-y"></textarea><div class="flex flex-wrap items-center justify-between gap-2 text-xs"><label class="flex items-center gap-2 text-[#b8c0cc] cursor-pointer"><input type=checkbox class=accent-[#f5b83d]> Preserve x / y / direction </label></div><!><!><div class="flex justify-end gap-2 pt-1"><button class="px-3 py-1.5 rounded text-xs bg-[#2a2d35] hover:bg-[#353944] text-[#d0d5dd] cursor-pointer"> Cancel </button><button class="px-3.5 py-1.5 rounded text-xs font-semibold bg-[#f5b83d] hover:bg-[#f7c55e] text-[#141518] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"> Decompile into editor ', 1);
@@ -23728,7 +23842,7 @@ var __visleChild6 = /* @__PURE__ */ _defineVaporComponent6({
       });
       _setInsertionState5(n27, n26);
       const n12 = _createIf5(() => parseError.value, () => {
-        const n14 = t27();
+        const n14 = t29();
         const x14 = _txt5(n14);
         _renderEffect5(() => _setText5(x14, _toDisplayString5(parseError.value)));
         return n14;
@@ -23772,7 +23886,7 @@ var ImportModal_default = __visleChild6;
 import { createVaporApp as __visleCreateApp } from "vue";
 var t07 = _template7("<option> ");
 var t113 = _template7('<button class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3a1a1c] border border-[#7a3034] text-[#ff9b96] font-mono text-[11px] truncate max-w-[260px] cursor-pointer"> </button>');
-var t28 = _template7('<span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#1b2b20] border border-[#2f573b] text-[#98e6ad] font-mono text-[11px]"> ');
+var t210 = _template7('<span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#1b2b20] border border-[#2f573b] text-[#98e6ad] font-mono text-[11px]"> ');
 var t36 = _template7('<button class="shrink-0 text-left px-3 py-1.5 bg-[#2d1517] hover:bg-[#3a1b1e] border-t border-[#6e2a2e] text-[11px] font-mono text-[#ffb4b0] truncate cursor-pointer"> </button>');
 var t45 = _template7("<button> </button>");
 var t55 = _template7('<div class="h-full flex items-center justify-center text-xs text-[#7c8492]"> Click any combinator or entity on the canvas to inspect it. ', 2);
@@ -24158,7 +24272,7 @@ var __vislePage = /* @__PURE__ */ _defineVaporComponent7({
       });
       return n6;
     }, () => _createIf6(() => data.value, () => {
-      const n8 = t28();
+      const n8 = t210();
       const x8 = _txt6(n8);
       _renderEffect6(() => {
         const _data = data.value;

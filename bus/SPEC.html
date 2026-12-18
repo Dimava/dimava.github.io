@@ -35,12 +35,13 @@ if { a.S &amp;&amp; !b.R } { L: 1 } else { L: 0 }
 if { any(a &lt; 5) &amp;&amp; all(b &gt; 0) } { red: 1 } else { green: -2 }
 
 // Selector
-{ select(x, desc, 0) }          // 0-based index (asc | desc)
+{ select(x, desc, 0) }          // 0-based index (constant or signal, asc | desc)
 { count(x, N) }
 { random(x, 60) }               // update interval in ticks
 { stack_size(x) }
 { rocket_capacity(x) }
-{ quality(x, &gt;=, rare) }
+{ quality(x, &gt;=, &quot;rare&quot;) }      // quality-filter (quoted string)
+{ quality_transfer(x, &quot;rare&quot;, iron-plate) } // static quality string, or signal name to copy quality from
 
 // Entities &amp; node fields (entity fields are its own namespace, not global signals)
 let l = small-lamp { use_colors: true, color_mode: 2, always_on: true, x: 0.5, y: 0.5 }
