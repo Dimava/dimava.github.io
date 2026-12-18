@@ -222,55 +222,117 @@ return g`
   },
   {
     name: "Flappy Bird",
-    count: 24,
-    source: `fn flappy(inp) (
-  let k5 = { 1: 5 }
+    count: 503,
+    source: `fn flappy() (
+  // Auto-allocated internal state signals (zero collisions with explicit signals)
+  let $init = signal()  let $tick = signal()  let $y = signal()     let $rise = signal()
+  let $phase = signal() let $rng = signal()   let $hit = signal()   let $held = signal()
+  let $ones = signal()  let $tens = signal()  let $flap = F
+  let $g0 = signal()    let $g1 = signal()    let $g2 = signal()    let $g3 = signal()
+  let $e0 = signal()    let $e1 = signal()    let $e2 = signal()    let $e3 = signal()
+
+  // Physical input & power: walk through the gate next to the sensor wall to flap
+  let inp = stone-wall {
+    circuit_open_gate: false, circuit_read_sensor: true,
+    output_signal: signal($flap), x: -2.5, y: -15.5,
+  }
+  gate { direction: 4, player_description: "FLAP: walk here", x: -1.5, y: -15.5 }
+  medium-electric-pole { x: -0.5, y: -1.5 }
+
+  // Shared synchronous state wire s
+  let k5 = { $g0: 5 }
   let s = init + rst + hold_t + tick + phase + rng + rise + y + pipes + hit + ones + tens + held
-  let init = if { s.I } { I: 1 } else { I: 1 }
-  let held = if { inp.F } { D: 1 }
+  let init = if { s.$init } { $init: 1 } else { $init: 1 }
+  let held = if { inp.$flap } { $held: 1 }
 
-  // Shared init/hit reset and tick != 7 hold
-  let rst = if { !s.I || s.H } { P: 2, Y: 8, 1: 4, 2: 4, 3: 4, 4: 2, E: 1 }
-  let hold_t = if { s.I && !s.H && s.T != 7 } { P: s.P, Y: s.Y }
+  let rst = if { !s.$init || s.$hit } { $phase: 2, $y: 8, $g0: 4, $g1: 4, $g2: 4, $g3: 2, $e3: 1 }
+  let hold_t = if { s.$init && !s.$hit && s.$tick != 7 } { $phase: s.$phase, $y: s.$y }
 
-  let tick = if { s.I && !s.H && s.T < 7 } { T: s.T, T: 1 }
+  let tick = if { s.$init && !s.$hit && s.$tick < 7 } { $tick: s.$tick, $tick: 1 }
   let phase =
-    if { s.I && !s.H && s.T == 7 && s.P == 0 } { P: 6 }
-    + if { s.I && !s.H && s.T == 7 && s.P > 0 } { P: s.P, P: -1 }
+    if { s.$init && !s.$hit && s.$tick == 7 && s.$phase == 0 } { $phase: 6 }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$phase > 0 } { $phase: s.$phase, $phase: -1 }
 
   let rng =
-    if { !(s.T == 7 && s.P == 0) } { G: s.G }
-    + if { s.T == 7 && s.P == 0 && s.G >= 4 } { G: s.G, G: -4 }
-    + if { s.T == 7 && s.P == 0 && s.G < 4 } { G: s.G, G: 3 }
+    if { !(s.$tick == 7 && s.$phase == 0) } { $rng: s.$rng }
+    + if { s.$tick == 7 && s.$phase == 0 && s.$rng >= 4 } { $rng: s.$rng, $rng: -4 }
+    + if { s.$tick == 7 && s.$phase == 0 && s.$rng < 4 } { $rng: s.$rng, $rng: 3 }
 
   let rise =
-    if { s.I && !s.H && inp.F && !s.D } { R: 3 }
-    + if { s.I && !s.H && !(inp.F && !s.D) && s.T == 7 && s.R > 0 } { R: s.R, R: -1 }
-    + if { s.I && !s.H && !(inp.F && !s.D) && !(s.T == 7 && s.R > 0) } { R: s.R }
+    if { s.$init && !s.$hit && inp.$flap && !s.$held } { $rise: 3 }
+    + if { s.$init && !s.$hit && !(inp.$flap && !s.$held) && s.$tick == 7 && s.$rise > 0 } { $rise: s.$rise, $rise: -1 }
+    + if { s.$init && !s.$hit && !(inp.$flap && !s.$held) && !(s.$tick == 7 && s.$rise > 0) } { $rise: s.$rise }
 
   let y =
-    if { s.I && !s.H && s.T == 7 && s.R > 0 && s.Y > 0 } { Y: s.Y, Y: -1 }
-    + if { s.I && !s.H && s.T == 7 && s.R == 0 && s.Y < 15 } { Y: s.Y, Y: 1 }
-    + if { s.I && !s.H && s.T == 7 && s.R == 0 && s.Y == 15 } { Y: 15 }
+    if { s.$init && !s.$hit && s.$tick == 7 && s.$rise > 0 && s.$y > 0 } { $y: s.$y, $y: -1 }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$rise == 0 && s.$y < 15 } { $y: s.$y, $y: 1 }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$rise == 0 && s.$y == 15 } { $y: 15 }
 
-  // pipes[0..3]: gap_y in 1..4, enabled in A, B, C, E
+  // Shift & spawn pipes via arithmetic renamers (deciders can't rename signals in Factorio)
+  let shifted = ()
+  for ($dst, $src) in [($g0, $g1), ($g1, $g2), ($g2, $g3), ($e0, $e1), ($e1, $e2), ($e2, $e3)] (
+    shifted += { $dst: s.$src }
+  )
+  shifted += { $g3: s.$rng + 2 }
   let pipes =
-    if { s.I && !s.H && !(s.T == 7 && s.P == 0) } { 1: s.1, 2: s.2, 3: s.3, 4: s.4, A: s.A, B: s.B, C: s.C, E: s.E }
-    + if { s.I && !s.H && s.T == 7 && s.P == 0 } { 1: s.2, 2: s.3, 3: s.4, 4: s.G, 4: 2, A: s.B, B: s.C, C: s.E, E: 1 }
+    if { s.$init && !s.$hit && !(s.$tick == 7 && s.$phase == 0) } {
+      for $k in [$g0, $g1, $g2, $g3, $e0, $e1, $e2, $e3] ($k: s.$k)
+    }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$phase == 0 } {
+      for $k in [$g0, $g1, $g2, $g3, $e0, $e1, $e2] ($k: shifted.$k), $e3: 1
+    }
 
-  // x = 4 always, so only pipes[0] overlaps when phase is 3 or 4
+  // Bird x is fixed at 4, so only pipe 0 overlaps when phase is 3 or 4
   let hit = if {
-    s.I && !s.H && s.A && (s.P == 3 || s.P == 4) && (s.Y < s.1 || s.Y >= (s + k5).1)
-  } { H: 1 }
+    s.$init && !s.$hit && s.$e0 && (s.$phase == 3 || s.$phase == 4) && (s.$y < s.$g0 || s.$y >= (s + k5).$g0)
+  } { $hit: 1 }
 
   let ones =
-    if { s.I && !s.H && !(s.T == 7 && s.P == 2 && s.A && s.O == 9) } { O: s.O }
-    + if { s.I && !s.H && s.T == 7 && s.P == 2 && s.A && s.O < 9 } { O: 1 }
+    if { s.$init && !s.$hit && !(s.$tick == 7 && s.$phase == 2 && s.$e0 && s.$ones == 9) } { $ones: s.$ones }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$phase == 2 && s.$e0 && s.$ones < 9 } { $ones: 1 }
   let tens =
-    if { s.I && !s.H && !(s.T == 7 && s.P == 2 && s.A && s.O == 9 && s.N == 9) } { N: s.N }
-    + if { s.I && !s.H && s.T == 7 && s.P == 2 && s.A && s.O == 9 && s.N < 9 } { N: 1 }
+    if { s.$init && !s.$hit && !(s.$tick == 7 && s.$phase == 2 && s.$e0 && s.$ones == 9 && s.$tens == 9) } { $tens: s.$tens }
+    + if { s.$init && !s.$hit && s.$tick == 7 && s.$phase == 2 && s.$e0 && s.$ones == 9 && s.$tens < 9 } { $tens: 1 }
 
-  return s
+  // 24x16 display-panel screen above the combinators (bird, green pipes, 2-digit score)
+  let lo = ()
+  for $g in [$g0, $g1, $g2, $g3] ( lo += { $g: 11 - s.$g } )
+  let cols = ()
+  for px in 0..24 (
+    let $hi = signal()
+    let $col_lo = signal()
+    for (off, $g, $e) in [(0, $g0, $e0), (7, $g1, $e1), (14, $g2, $e2), (21, $g3, $e3)] (
+      if (px >= off && px < off + 8) (
+        let en = if { s.$e && (s.$phase == px - off || s.$phase == px - off - 1) } { $e: 1 }
+        cols += { $hi: s.$g * en.$e }
+        cols += { $col_lo: lo.$g * en.$e }
+      )
+    )
+    for py in 0..16 (
+      if (px == 0 && py == 15) (
+        display-panel(s) {
+          always_show: true, x: px + 0.5, y: py - 17.5,
+          parameters: [for (d, $k) in [(0,0),(1,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,7),(8,8),(9,9)] ({ condition: { first_signal: signal($tens), comparator: "=", constant: d }, icon: signal($k) })],
+        }
+      ) else (
+        if (px == 1 && py == 15) (
+          display-panel(s) {
+            always_show: true, x: px + 0.5, y: py - 17.5,
+            parameters: [for (d, $k) in [(0,0),(1,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,7),(8,8),(9,9)] ({ condition: { first_signal: signal($ones), comparator: "=", constant: d }, icon: signal($k) })],
+          }
+        ) else (
+          display-panel(s, cols) {
+            always_show: true, x: px + 0.5, y: py - 17.5,
+            parameters: [
+              if (px == 4) ({ condition: { first_signal: signal($y), comparator: "=", constant: py }, icon: signal(item::logistic-robot) }),
+              { condition: { first_signal: signal($hi), comparator: ">", constant: py }, icon: signal(green) },
+              { condition: { first_signal: signal($col_lo), comparator: ">", constant: 15 - py }, icon: signal(green) },
+            ],
+          }
+        )
+      )
+    )
+  )
 )`
   },
   {
@@ -290,7 +352,7 @@ fn pong(inp) (
   let s = init + rst + hold0 + tick + left + right + x + y + vx + vy + serve + sl + miss
   let init = if { s.I } { I: 1 } else { I: 1 }
   let rst = if { !s.I } { T: 1, X: 12, Y: 8, L: 6, 1: 9, R: 6, 2: 9, A: 1, B: 1 }
-  let hold0 = if { s.I && s.T != 0 } { X: s.X, Y: s.Y, A: s.A, B: s.B, S: s.S, O: s.O, P: s.P }
+  let hold0 = if { s.I && s.T != 0 } { for $k in [X, Y, A, B, S, O, P] ($k: s.$k) }
 
   let tick = if { s.I && s.T < 7 } { T: s.T, T: 1 }
   let left = paddle(s, inp, L, 1, U, D)
@@ -1201,7 +1263,9 @@ var ENTITY_PROPS = new Set([
   "override_stack_size",
   "station",
   "manual_trains_limit",
-  "tag"
+  "tag",
+  "always_show",
+  "player_description"
 ]);
 var keyVarRe = /^\$[\p{L}\p{N}_]+$/u;
 var keyRe = /^(?:\*|\$[\p{L}\p{N}_]+|[\w-]+(?:@[\w-]+)?|(?:virtual|item|recipe|fluid|entity|space-location|asteroid-chunk|quality)::[\w-]+(?:@[\w-]+)?)$/u;
@@ -1295,6 +1359,26 @@ function compile(source) {
   const bindings = [];
   const accs = new WeakMap;
   const pending = new Map;
+  const reservedSignals = new Set;
+  for (const d of defs)
+    for (const t of d.body)
+      if (keyRe.test(t.s) && !t.s.startsWith("$") && t.s !== "*") {
+        const s = signal(t.s);
+        reservedSignals.add(`${s.type ?? "item"}:${s.name}${s.quality ? "@" + s.quality : ""}`);
+      }
+  let nextAutoSignal = 0;
+  function allocSignal(at) {
+    while (nextAutoSignal < ALL_SIGNALS.length) {
+      const k = ALL_SIGNALS[nextAutoSignal++];
+      const s = signal(k);
+      const id = `${s.type ?? "item"}:${s.name}${s.quality ? "@" + s.quality : ""}`;
+      if (!reservedSignals.has(id)) {
+        reservedSignals.add(id);
+        return k;
+      }
+    }
+    return fail(at, `Out of auto-allocated signals (max ${ALL_SIGNALS.length})`);
+  }
   function inline(def, args) {
     let scope = { map: new Map, nodes: new Map };
     let lastNodeId;
@@ -1352,6 +1436,37 @@ function compile(source) {
     }
     function integer(a) {
       return num(a) ?? fail(a[0] ?? def.name, "Expected integer");
+    }
+    function evalConstCond(a) {
+      a = strip(a);
+      const or = split(a, "||");
+      if (or.length > 1)
+        return or.some(evalConstCond);
+      const and = split(a, "&&");
+      if (and.length > 1)
+        return and.every(evalConstCond);
+      if (a[0]?.s === "!")
+        return !evalConstCond(a.slice(1));
+      const ci = a.findIndex((x) => comparisons.has(x.s));
+      if (ci < 0)
+        return evalFloat(a) !== 0;
+      const l = evalFloat(a.slice(0, ci)), r = evalFloat(a.slice(ci + 1));
+      switch (a[ci].s) {
+        case "==":
+          return l === r;
+        case "!=":
+          return l !== r;
+        case "<":
+          return l < r;
+        case ">":
+          return l > r;
+        case "<=":
+          return l <= r;
+        case ">=":
+          return l >= r;
+        default:
+          return fail(a[ci], "Invalid comparator");
+      }
     }
     function evalFloat(a) {
       a = strip(a);
@@ -1451,12 +1566,39 @@ function compile(source) {
         }
         return obj;
       }
-      if (t.s === "[" && group(a, 0, "[") === a.length - 1)
-        return split(a.slice(1, -1), ",").filter((x) => x.length).map(parseStaticVal);
+      if (t.s === "[" && group(a, 0, "[") === a.length - 1) {
+        const items = [];
+        const inner = a.slice(1, -1);
+        for (const e of split(inner, ",").filter((x) => x.length)) {
+          if (e[0]?.s === "for") {
+            const { pats, rows, body, next } = parseFor(e, 0);
+            if (next !== e.length)
+              fail(e[next], "Unexpected token after for");
+            runFor(pats, rows, () => items.push(parseStaticVal(body)));
+          } else if (e[0]?.s === "if" && e[1]?.s === "(") {
+            const cEnd = group(e, 1);
+            const bStart = cEnd + 1;
+            const bEnd = group(e, bStart);
+            if (bEnd !== e.length - 1)
+              fail(e[bEnd + 1], "Unexpected token");
+            if (evalConstCond(e.slice(2, cEnd)))
+              items.push(parseStaticVal(e.slice(bStart + 1, bEnd)));
+          } else {
+            items.push(parseStaticVal(e));
+          }
+        }
+        return items;
+      }
+      if (t.s === "signal" && a[1]?.s === "(" && group(a, 1, "(") === a.length - 1) {
+        const inner = a.slice(2, -1);
+        if (inner.length !== 1)
+          fail(inner[0] ?? t, "Expected single signal");
+        return signal(key(inner[0]));
+      }
       return evalFloat(a);
     }
     function display(b) {
-      return b.map((x) => x.s.startsWith("$") ? key(x) : typeof lookup(scope, x.s) === "number" ? String(lookup(scope, x.s)) : x.s).join(" ").replace(/ *\. */g, ".").replace(/ +([,):])/g, "$1").replace(/\( /g, "(");
+      return b.map((x) => x.s.startsWith("$") ? typeof lookup(scope, x.s) === "string" ? lookup(scope, x.s) : x.s : typeof lookup(scope, x.s) === "number" ? String(lookup(scope, x.s)) : x.s).join(" ").replace(/ *\. */g, ".").replace(/ +([,):])/g, "$1").replace(/\( /g, "(");
     }
     function makeReader(reads, label, fallback) {
       function read(b, pinned) {
@@ -1680,23 +1822,54 @@ function compile(source) {
         return () => [id];
       }
       function entries(b) {
-        return split(b, ",").filter((e) => e.length > 0).map((e) => {
-          if (e[1]?.s !== ":" || e.length < 3)
-            fail(e[0] ?? t, "Expected key: value");
-          return { dst: key(e[0]), v: e.slice(2) };
-        });
+        const out = [];
+        for (const e of split(b, ",").filter((x) => x.length > 0)) {
+          if (e[0]?.s === "for") {
+            const { pats, rows, body, next } = parseFor(e, 0);
+            if (next !== e.length)
+              fail(e[next], "Unexpected token after for");
+            runFor(pats, rows, () => {
+              for (const item of entries(body))
+                out.push(item);
+            });
+          } else {
+            if (e[1]?.s !== ":" || e.length < 3)
+              fail(e[0] ?? t, "Expected key: value");
+            out.push({ dst: key(e[0]), v: e.slice(2) });
+          }
+        }
+        return out;
       }
       function outputs(b) {
-        return entries(b).map(({ dst, v }) => {
-          const n = num(v);
-          return {
-            signal: signal(dst),
-            ...n === undefined ? { networks: ref(v).mask } : {
-              copy_count_from_input: false,
-              ...n === 1 ? {} : { constant: n }
+        const out = [];
+        for (const e of split(b, ",").filter((x) => x.length > 0)) {
+          if (e[0]?.s === "for") {
+            const { pats, rows, body, next } = parseFor(e, 0);
+            if (next !== e.length)
+              fail(e[next], "Unexpected token after for");
+            runFor(pats, rows, () => {
+              for (const item of outputs(body))
+                out.push(item);
+            });
+          } else {
+            if (e[1]?.s !== ":" || e.length < 3)
+              fail(e[0] ?? t, "Expected key: value");
+            const dst = key(e[0]), v = e.slice(2), n = num(v), dstSig = signal(dst);
+            if (n === undefined) {
+              const r = ref(v);
+              if (r.sig.name !== "signal-each" && (r.sig.name !== dstSig.name || (r.sig.type ?? "item") !== (dstSig.type ?? "item")))
+                fail(e[0], `Decider output cannot copy ${r.sig.name} into ${dstSig.name}; use an arithmetic combinator { ${dst}: ${display(v)} }`);
+              out.push({ signal: dstSig, networks: r.mask });
+            } else {
+              out.push({
+                signal: dstSig,
+                copy_count_from_input: false,
+                ...n === 1 ? {} : { constant: n }
+              });
             }
-          };
-        });
+          }
+        }
+        return out;
       }
       function decide(c, yes, no) {
         const conditions = dnf(c).flatMap((g, i) => g.map((o, j) => ({
@@ -1961,8 +2134,13 @@ function compile(source) {
           if (!name || !identRe.test(name.s) && !keyVarRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
             fail(tok, "Expected let name = expression (unique name)");
           if (name.s.startsWith("$")) {
-            scope.map.set(name.s, key(stmts[i + 3]));
-            i += 4;
+            if (stmts[i + 3]?.s === "signal" && stmts[i + 4]?.s === "(" && stmts[i + 5]?.s === ")") {
+              scope.map.set(name.s, allocSignal(stmts[i + 3]));
+              i += 6;
+            } else {
+              scope.map.set(name.s, key(stmts[i + 3]));
+              i += 4;
+            }
           } else {
             const j = i + 3;
             i = scanExpr(stmts, j);
@@ -1984,6 +2162,21 @@ function compile(source) {
         } else if (tok.s === "for") {
           const { pats, rows, body, next } = parseFor(stmts, i);
           runFor(pats, rows, () => exec(body, false));
+          i = next;
+        } else if (tok.s === "if" && stmts[i + 1]?.s === "(") {
+          const cEnd = group(stmts, i + 1);
+          const bEnd = group(stmts, cEnd + 1);
+          let next = bEnd + 1;
+          let elseBody;
+          if (stmts[next]?.s === "else") {
+            const eEnd = group(stmts, next + 1);
+            elseBody = stmts.slice(next + 2, eEnd);
+            next = eEnd + 1;
+          }
+          if (evalConstCond(stmts.slice(i + 2, cEnd)))
+            exec(stmts.slice(cEnd + 2, bEnd), false);
+          else if (elseBody)
+            exec(elseBody, false);
           i = next;
         } else if (tok.s === "return") {
           if (!allowReturn)
@@ -2587,9 +2780,11 @@ ${node.lines.join(`
         }
       }
     }
-    const label = node.name.slice(0, 14);
-    const pw = Math.max(28, label.length * 6.5 + 10);
-    entityOverlays += `<rect x="${(cx - pw / 2).toFixed(1)}" y="${(by + bh + 12).toFixed(1)}" width="${pw.toFixed(1)}" height="15" rx="3" fill="rgba(18,20,24,0.84)" stroke="rgba(255,255,255,0.14)" stroke-width="0.8"/><text x="${cx.toFixed(1)}" y="${(by + bh + 22.5).toFixed(1)}" text-anchor="middle" fill="#d9dfe8" font-size="9.5" font-family="Consolas,monospace">${esc(label)}</text>`;
+    if (node.entity !== "display-panel" || node.name !== "display-panel") {
+      const label = node.name.slice(0, 14);
+      const pw = Math.max(28, label.length * 6.5 + 10);
+      entityOverlays += `<rect x="${(cx - pw / 2).toFixed(1)}" y="${(by + bh + 12).toFixed(1)}" width="${pw.toFixed(1)}" height="15" rx="3" fill="rgba(18,20,24,0.84)" stroke="rgba(255,255,255,0.14)" stroke-width="0.8"/><text x="${cx.toFixed(1)}" y="${(by + bh + 22.5).toFixed(1)}" text-anchor="middle" fill="#d9dfe8" font-size="9.5" font-family="Consolas,monospace">${esc(label)}</text>`;
+    }
     if (opts.selectedId === node.id) {
       const m = 3, L = 12;
       const x1 = bx - m, y1 = by - m, x2 = bx + bw + m, y2 = by + bh + m;
@@ -23679,6 +23874,8 @@ var ENTITY_PROPS2 = new Set([
   "override_stack_size",
   "station",
   "manual_trains_limit",
+  "always_show",
+  "player_description",
   "tag"
 ]);
 var TWO_SIDED = new Set([
