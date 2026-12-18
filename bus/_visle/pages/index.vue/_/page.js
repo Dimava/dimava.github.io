@@ -219,7 +219,7 @@ function lex(source) {
   const tokens = [];
   source.split(`
 `).forEach((line, i) => {
-    for (const m of line.replace(/\/\/.*/, "").matchAll(/"(?:\\.|[^"\\])*"|(?:virtual|item|recipe|fluid)::[\w-]+|\$[\p{L}\p{N}_]+|[a-zA-Z_]\w*(?:-[\w]+)*|0x[\da-fA-F]+|\d+\.\d+|\d+|&&|\|\||=>|==|!=|<=|>=|<<|>>|\S/gu))
+    for (const m of line.replace(/\/\/.*/, "").matchAll(/"(?:\\.|[^"\\])*"|(?:virtual|item|recipe|fluid)::[\w-]+|\$[\p{L}\p{N}_]+|[a-zA-Z_]\w*(?:-[\w]+)*|0x[\da-fA-F]+|\d+\.\d+|\d+|\.\.|\+=|&&|\|\||=>|==|!=|<=|>=|<<|>>|\S/gu))
       tokens.push({ s: m[0], line: i + 1, col: m.index + 1 });
   });
   return tokens;
@@ -393,7 +393,7 @@ function scanStaticVal(a, j) {
   if (t.s === "{" || t.s === "[")
     return group(a, j, t.s) + 1;
   let i = scanValAtom(a, j);
-  while (a[i] && "+-*/".includes(a[i].s))
+  while (a[i] && "+-*/%".includes(a[i].s))
     i = scanValAtom(a, i + 1);
   return i;
 }
@@ -418,6 +418,7 @@ function compile(source) {
     outputs: []
   };
   const bindings = [];
+  const accs = new WeakMap;
   const pending = new Map;
   function inline(def, args) {
     let scope = { map: new Map, nodes: new Map };
@@ -447,20 +448,25 @@ function compile(source) {
     }
     function num(a) {
       const t = a.at(-1);
-      if (!t || !(a.length === 1 || a.length === 2 && a[0].s === "-"))
+      if (!t)
         return;
-      const v = lookup(scope, t.s) ?? Number(t.s);
-      if (typeof v === "number" && Number.isInteger(v))
-        return (a.length === 2 ? -v : v) | 0;
+      if (a.length === 1 || a.length === 2 && a[0].s === "-") {
+        const v = lookup(scope, t.s) ?? Number(t.s);
+        if (typeof v === "number" && Number.isInteger(v))
+          return (a.length === 2 ? -v : v) | 0;
+        return;
+      }
+      if (!a.every((x) => "+-*/%()".includes(x.s) || typeof lookup(scope, x.s) === "number" || /^(?:0x[\da-fA-F]+|\d+)$/.test(x.s)))
+        return;
+      const v = evalFloat(a);
+      if (Number.isFinite(v) && Number.isInteger(v))
+        return v | 0;
     }
     function integer(a) {
       return num(a) ?? fail(a[0] ?? def.name, "Expected integer");
     }
     function evalFloat(a) {
       a = strip(a);
-      const add = split(a, "+");
-      if (add.length > 1)
-        return add.reduce((s, p) => s + evalFloat(p), 0);
       let depth = 0;
       for (let i = a.length - 1;i > 0; i--) {
         const s = a[i].s;
@@ -468,15 +474,21 @@ function compile(source) {
           depth++;
         else if (s === "(" || s === "{" || s === "[")
           depth--;
-        else if (depth === 0 && s === "-" && !"+-*/([".includes(a[i - 1].s))
-          return evalFloat(a.slice(0, i)) - evalFloat(a.slice(i + 1));
+        else if (depth === 0 && (s === "+" || s === "-" && !"+-*/%([".includes(a[i - 1].s)))
+          return s === "+" ? evalFloat(a.slice(0, i)) + evalFloat(a.slice(i + 1)) : evalFloat(a.slice(0, i)) - evalFloat(a.slice(i + 1));
       }
-      const mul = split(a, "*");
-      if (mul.length > 1)
-        return mul.reduce((p, x) => p * evalFloat(x), 1);
-      const div = split(a, "/");
-      if (div.length > 1)
-        return div.slice(1).reduce((q, x) => q / evalFloat(x), evalFloat(div[0]));
+      depth = 0;
+      for (let i = a.length - 1;i > 0; i--) {
+        const s = a[i].s;
+        if (s === ")" || s === "}" || s === "]")
+          depth++;
+        else if (s === "(" || s === "{" || s === "[")
+          depth--;
+        else if (depth === 0 && (s === "*" || s === "/" || s === "%")) {
+          const l = evalFloat(a.slice(0, i)), r = evalFloat(a.slice(i + 1));
+          return s === "*" ? l * r : s === "/" ? l / r : l % r;
+        }
+      }
       if (a[0]?.s === "-")
         return -evalFloat(a.slice(1));
       if (a.length === 1) {
@@ -625,6 +637,10 @@ function compile(source) {
     }
     function wire(expr, label, onlyNet = false) {
       const sc = scope;
+      if (expr.length === 2 && expr[0].s === "(" && expr[1].s === ")") {
+        lastNodeId = undefined;
+        return () => [];
+      }
       const a = strip(expr), t = a[0] ?? fail(def.name, "Expected wire");
       const merged = split(a, "+");
       if (merged.length > 1) {
@@ -873,10 +889,20 @@ function compile(source) {
             const j = i + 3;
             i = scanExpr(stmts, j);
             const net = wire(stmts.slice(j, i), name.s);
-            scope.map.set(name.s, net);
+            const parts = [net];
+            const acc = () => parts.flatMap((p) => p());
+            accs.set(acc, parts);
+            scope.map.set(name.s, acc);
             if (lastNodeId !== undefined)
               scope.nodes.set(name.s, lastNodeId);
           }
+        } else if (tok.s === "const") {
+          const name = stmts[i + 1];
+          if (!name || !identRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
+            fail(tok, "Expected const name = integer (unique name)");
+          const j = i + 3;
+          i = scanStaticVal(stmts, j);
+          scope.map.set(name.s, integer(stmts.slice(j, i)));
         } else if (tok.s === "for") {
           let pIdx = i + 1;
           let pats;
@@ -894,15 +920,37 @@ function compile(source) {
           if (stmts[pIdx]?.s !== "in")
             fail(stmts[pIdx] ?? tok, "Expected in");
           const listStart = pIdx + 1;
-          const listEnd = group(stmts, listStart, "[");
-          const bodyStart = listEnd + 1;
+          let bodyStart;
+          let rows = [];
+          if (stmts[listStart]?.s === "[") {
+            const listEnd = group(stmts, listStart, "[");
+            bodyStart = listEnd + 1;
+            const items = split(stmts.slice(listStart + 1, listEnd), ",").filter((x) => x.length);
+            rows = items.map((item) => {
+              const vals = pats.length > 1 ? item[0]?.s === "(" && group(item, 0) === item.length - 1 ? split(item.slice(1, -1), ",") : fail(item[0], `Expected tuple of length ${pats.length}`) : [item];
+              if (vals.length !== pats.length)
+                fail(item[0], `Expected ${pats.length} values`);
+              return vals;
+            });
+          } else {
+            if (pats.length !== 1 || pats[0].s.startsWith("$"))
+              fail(pats[0], "Range loop requires a single integer variable");
+            let rEnd = listStart;
+            while (rEnd < stmts.length && stmts[rEnd].s !== "(")
+              rEnd++;
+            if (stmts[rEnd]?.s !== "(")
+              fail(tok, "Expected ( for loop body");
+            const bounds = split(stmts.slice(listStart, rEnd), "..");
+            if (bounds.length !== 2)
+              fail(stmts[listStart] ?? tok, "Expected start..end range");
+            const lo = integer(bounds[0]), hi = integer(bounds[1]);
+            for (let n = lo;n < hi; n++)
+              rows.push([n]);
+            bodyStart = rEnd;
+          }
           const bodyEnd = group(stmts, bodyStart, "(");
-          const items = split(stmts.slice(listStart + 1, listEnd), ",").filter((x) => x.length);
           const loopBody = stmts.slice(bodyStart + 1, bodyEnd);
-          for (const item of items) {
-            const vals = pats.length > 1 ? item[0]?.s === "(" && group(item, 0) === item.length - 1 ? split(item.slice(1, -1), ",") : fail(item[0], `Expected tuple of length ${pats.length}`) : [item];
-            if (vals.length !== pats.length)
-              fail(item[0], `Expected ${pats.length} values`);
+          for (const vals of rows) {
             const child = {
               map: new Map,
               nodes: new Map,
@@ -910,11 +958,15 @@ function compile(source) {
             };
             pats.forEach((p, idx) => {
               const v = vals[idx];
-              if (p.s.startsWith("$")) {
-                child.map.set(p.s, v.length === 1 ? key(v[0]) : fail(v[0], "Expected key"));
-              } else {
-                const sv = parseStaticVal(v);
-                child.map.set(p.s, typeof sv === "number" ? sv : wire(v, p.s, true));
+              if (typeof v === "number") {
+                child.map.set(p.s, v);
+              } else if (Array.isArray(v)) {
+                if (p.s.startsWith("$")) {
+                  child.map.set(p.s, v.length === 1 ? key(v[0]) : fail(v[0], "Expected key"));
+                } else {
+                  const sv = parseStaticVal(v);
+                  child.map.set(p.s, typeof sv === "number" ? sv : wire(v, p.s, true));
+                }
               }
             });
             const prev = scope;
@@ -930,6 +982,18 @@ function compile(source) {
           if (!allowReturn)
             fail(tok, "return is not allowed inside for");
           return wire(stmts.slice(i + 1), "out");
+        } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "+=") {
+          let owner = scope;
+          while (owner && !owner.map.has(tok.s))
+            owner = owner.parent;
+          const target = owner?.map.get(tok.s);
+          const parts = typeof target === "function" ? accs.get(target) : undefined;
+          if (!owner || !parts)
+            fail(tok, "Can only += onto a wire declared with let");
+          const j = i + 2;
+          i = scanExpr(stmts, j);
+          parts.push(wire(stmts.slice(j, i), tok.s));
+          owner.nodes.delete(tok.s);
         } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "." && stmts[i + 3]?.s === "=") {
           const nodeId = lookupNode(scope, tok.s);
           if (nodeId === undefined)
@@ -1017,15 +1081,35 @@ function buildBlueprint(c) {
     control_behavior: behavior,
     ...props ?? {}
   }));
+  const parent = new Map;
+  const find = (x) => {
+    let r = x;
+    while (parent.has(r) && parent.get(r) !== r)
+      r = parent.get(r);
+    let cur = x;
+    while (cur !== r) {
+      const n = parent.get(cur);
+      parent.set(cur, r);
+      cur = n;
+    }
+    return r;
+  };
   const wires = [];
+  const connect = (a, ca, b, cb) => {
+    const ka = `${a}:${ca}`, kb = `${b}:${cb}`;
+    if (!parent.has(ka))
+      parent.set(ka, ka);
+    if (!parent.has(kb))
+      parent.set(kb, kb);
+    const ra = find(ka), rb = find(kb);
+    if (ra === rb)
+      return;
+    parent.set(ra, rb);
+    wires.push([a, ca, b, cb]);
+  };
   for (const { from, to, color } of c.edges)
     if (typeof from === "number")
-      wires.push([
-        from,
-        singlePin(c.nodes[from - 1].kind) ? color : color + 2,
-        to,
-        color
-      ]);
+      connect(from, singlePin(c.nodes[from - 1].kind) ? color : color + 2, to, color);
   const outputs = [
     ...new Set(c.outputs.filter((id) => typeof id === "number"))
   ];
@@ -1033,7 +1117,7 @@ function buildBlueprint(c) {
   const connector = (id) => singlePin(c.nodes[id - 1].kind) ? color : color + 2;
   for (let i = 1;i < outputs.length; i++) {
     const a = outputs[i - 1], b = outputs[i];
-    wires.push([a, connector(a), b, connector(b)]);
+    connect(a, connector(a), b, connector(b));
   }
   return {
     blueprint: {
@@ -2457,7 +2541,12 @@ function createSim(bp, c) {
   }
   return { tick: 0, out, inRed, inGreen, output };
 }
-function stepSim(state, bp, c, externalInputs = {}, overrides = {}) {
+var netCache = new WeakMap;
+var pinKey = (id, pin) => id * 8 + pin;
+function getNetIndex(bp) {
+  const cached = netCache.get(bp);
+  if (cached)
+    return cached;
   const parent = new Map;
   const find = (x) => {
     let r = x;
@@ -2476,24 +2565,44 @@ function stepSim(state, bp, c, externalInputs = {}, overrides = {}) {
     if (ra !== rb)
       parent.set(ra, rb);
   };
-  for (const e of bp.blueprint.entities) {
+  for (const e of bp.entities) {
     for (const p of [1, 2, 3, 4]) {
-      const k = `${e.entity_number}:${p}`;
+      const k = pinKey(e.entity_number, p);
       parent.set(k, k);
     }
   }
-  for (const [a, ca, b, cb] of bp.blueprint.wires) {
-    union(`${a}:${ca}`, `${b}:${cb}`);
+  for (const [a, ca, b, cb] of bp.wires) {
+    union(pinKey(a, ca), pinKey(b, cb));
   }
-  const netSum = new Map;
-  const addNet = (pin, sigs) => {
+  const rootId = new Map;
+  const pinToNet = new Map;
+  let count = 0;
+  for (const k of parent.keys()) {
+    const r = find(k);
+    let id = rootId.get(r);
+    if (id === undefined) {
+      id = count++;
+      rootId.set(r, id);
+    }
+    pinToNet.set(k, id);
+  }
+  const idx = { pinToNet, count };
+  netCache.set(bp, idx);
+  return idx;
+}
+function stepSim(state, bp, c, externalInputs = {}, overrides = {}) {
+  const { pinToNet } = getNetIndex(bp.blueprint);
+  const netSum = [];
+  const addNet = (id, pin, sigs) => {
     if (!sigs)
       return;
-    const root = find(pin);
-    let m = netSum.get(root);
+    const net = pinToNet.get(pinKey(id, pin));
+    if (net === undefined)
+      return;
+    let m = netSum[net];
     if (!m) {
       m = {};
-      netSum.set(root, m);
+      netSum[net] = m;
     }
     mergeInto(m, sigs);
   };
@@ -2503,23 +2612,23 @@ function stepSim(state, bp, c, externalInputs = {}, overrides = {}) {
     const id = e.entity_number;
     if (e.name === "constant-combinator") {
       const emitted = evalConstWithOverride(id, e.control_behavior);
-      addNet(`${id}:1`, emitted);
-      addNet(`${id}:2`, emitted);
+      addNet(id, 1, emitted);
+      addNet(id, 2, emitted);
     } else if (!isTwoSided(e.name)) {
       const emitted = overrides[id] ?? undefined;
       if (emitted) {
-        addNet(`${id}:1`, emitted);
-        addNet(`${id}:2`, emitted);
+        addNet(id, 1, emitted);
+        addNet(id, 2, emitted);
       }
     } else {
       const emitted = state.out[id] ?? {};
-      addNet(`${id}:3`, emitted);
-      addNet(`${id}:4`, emitted);
+      addNet(id, 3, emitted);
+      addNet(id, 4, emitted);
     }
   }
   for (const edge of c.edges) {
     if (typeof edge.from === "string") {
-      addNet(`${edge.to}:${edge.color}`, externalInputs[edge.from]);
+      addNet(edge.to, edge.color, externalInputs[edge.from]);
     }
   }
   const inRed = {};
@@ -2527,8 +2636,10 @@ function stepSim(state, bp, c, externalInputs = {}, overrides = {}) {
   const nextOut = {};
   for (const e of bp.blueprint.entities) {
     const id = e.entity_number;
-    const r = { ...netSum.get(find(`${id}:1`)) ?? {} };
-    const g = { ...netSum.get(find(`${id}:2`)) ?? {} };
+    const rNet = pinToNet.get(pinKey(id, 1));
+    const gNet = pinToNet.get(pinKey(id, 2));
+    const r = { ...rNet !== undefined ? netSum[rNet] : undefined };
+    const g = { ...gNet !== undefined ? netSum[gNet] : undefined };
     inRed[id] = r;
     inGreen[id] = g;
     if (e.name === "constant-combinator")
