@@ -50,10 +50,12 @@ l.direction = 4                                  // optional 0..15 (omitted on e
 let palette = { red: 0xFF0000 }
 palette.x = 0.5                                  // combinators also accept x, y, direction
 
-// Compile-time constants, math (+ - * / %), empty wire (), wire +=, and loops (0 combinators)
+// Compile-time constants, math (+ - * / % ^ &lt;&lt; &gt;&gt; &amp; |), empty wire (), wire +=, and loops (0 combinators)
 const SLOTS = 4
 let bus = ()
 for i in 0..SLOTS ( bus += { A: (i + 1) % SLOTS } )
+// Constant combinator comprehension (1 combinator, auto-chunked at 1000 filters; signals(N) gives up to 1190 signals)
+let addresses = { for (i, $k) in signals(200) ($k: i + 1) }
 for (i, t) in [(0, 750), (1, 500)] ( small-lamp { rgb_signal: lamp_color.white, enable: inventory.A &gt;= t, y: i + 0.5 } )
 
 // Key alias (Unicode ok) &amp; helper circuit (inlined into the last circuit)

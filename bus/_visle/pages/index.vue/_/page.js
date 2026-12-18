@@ -210,957 +210,6 @@ return g`
   }
 ];
 
-// src/bus.ts
-var start = { s: "main", line: 1, col: 1 };
-function fail(t = start, msg = "Invalid expression") {
-  throw Error("Line " + t.line + ", column " + t.col + ": " + msg);
-}
-function lex(source) {
-  const tokens = [];
-  source.split(`
-`).forEach((line, i) => {
-    for (const m of line.replace(/\/\/.*/, "").matchAll(/"(?:\\.|[^"\\])*"|(?:virtual|item|recipe|fluid)::[\w-]+|\$[\p{L}\p{N}_]+|[a-zA-Z_]\w*(?:-[\w]+)*|0x[\da-fA-F]+|\d+\.\d+|\d+|\.\.|\+=|&&|\|\||=>|==|!=|<=|>=|<<|>>|\S/gu))
-      tokens.push({ s: m[0], line: i + 1, col: m.index + 1 });
-  });
-  return tokens;
-}
-function group(a, i, open = "(") {
-  if (a[i]?.s !== open)
-    fail(a[i] ?? a.at(-1), "Expected " + open);
-  const stack = [];
-  for (let j = i;j < a.length; j++) {
-    const s = a[j].s;
-    if (s === "(" || s === "{" || s === "[")
-      stack.push(s === "(" ? ")" : s === "{" ? "}" : "]");
-    if (s === ")" || s === "}" || s === "]") {
-      if (stack.pop() !== s)
-        fail(a[j], "Unexpected " + s);
-      if (!stack.length)
-        return j;
-    }
-  }
-  return fail(a[i], "Unclosed " + open);
-}
-function split(a, sep) {
-  const parts = [];
-  let k = 0;
-  for (let i = 0;i < a.length; i++) {
-    const s = a[i].s;
-    if (s === "(" || s === "{" || s === "[")
-      i = group(a, i, s);
-    else if (s === sep) {
-      parts.push(a.slice(k, i));
-      k = i + 1;
-    }
-  }
-  parts.push(a.slice(k));
-  return parts;
-}
-function strip(a) {
-  while (a[0]?.s === "(" && group(a, 0) === a.length - 1)
-    a = a.slice(1, -1);
-  return a;
-}
-function parse(source) {
-  const a = lex(source), defs = new Map;
-  let i = 0;
-  function block() {
-    const j = group(a, i), b = a.slice(i + 1, j);
-    i = j + 1;
-    return b;
-  }
-  const isFn = (s) => s === "fn" || s === "circuit";
-  if (!isFn(a[0]?.s))
-    defs.set("main", { name: start, params: [], body: a });
-  while (isFn(a[i]?.s)) {
-    const name = a[i + 1] ?? fail(a[i], "Expected fn/circuit name");
-    if (!/^[a-zA-Z_]\w*$/.test(name.s))
-      fail(name, "Invalid fn/circuit name");
-    i += 2;
-    const p = block();
-    if (defs.has(name.s))
-      fail(name, "Duplicate fn/circuit");
-    defs.set(name.s, {
-      name,
-      params: p.length ? split(p, ",") : [],
-      body: block()
-    });
-  }
-  if (i && i < a.length)
-    fail(a[i], "Expected fn or circuit");
-  return [...defs.values()];
-}
-var fluids = new Set("water steam crude-oil heavy-oil light-oil petroleum-gas lubricant sulfuric-acid molten-iron molten-copper lava thruster-fuel thruster-oxidizer".split(" "));
-function signal(k) {
-  const [prefix, name] = k.split("::");
-  if (name)
-    return prefix === "item" ? { name } : { type: prefix, name };
-  if (k === "*")
-    k = "each";
-  if (k === "any")
-    k = "anything";
-  if (k === "all")
-    k = "everything";
-  if (/^([0-9A-Z]|red|green|blue|yellow|pink|cyan|white|grey|black|check|info|dot|everything|anything|each)$/.test(k))
-    return { type: "virtual", name: "signal-" + k };
-  if (fluids.has(k))
-    return { type: "fluid", name: k };
-  if (k.endsWith("-reprocessing"))
-    return { type: "recipe", name: k };
-  return { name: k };
-}
-var comparisons = new Map(Object.entries({
-  "==": "=",
-  "!=": "≠",
-  "<": "<",
-  ">": ">",
-  "<=": "≤",
-  ">=": "≥"
-}));
-var ENTITY_PROPS = new Set([
-  "always_on",
-  "color",
-  "recipe",
-  "bar",
-  "filters",
-  "request_filters",
-  "override_stack_size",
-  "station",
-  "manual_trains_limit",
-  "tag"
-]);
-var keyVarRe = /^\$[\p{L}\p{N}_]+$/u;
-var keyRe = /^(?:\*|\$[\p{L}\p{N}_]+|[\w-]+|(?:virtual|item|recipe|fluid)::[\w-]+)$/u;
-var identRe = /^[a-zA-Z_]\w*$/;
-var protoRe = /^[a-zA-Z_][\w-]*$/;
-function lookup(sc, name) {
-  for (let s = sc;s; s = s.parent)
-    if (s.map.has(name))
-      return s.map.get(name);
-}
-function lookupNode(sc, name) {
-  for (let s = sc;s; s = s.parent)
-    if (s.nodes.has(name))
-      return s.nodes.get(name);
-}
-function scanAtom(a, j) {
-  const t = a[j];
-  if (!t)
-    fail(a.at(-1), "Expected expression");
-  let i = j;
-  if (t.s === "if") {
-    i = group(a, i + 1, "{") + 1;
-    i = group(a, i, "{") + 1;
-    if (a[i]?.s === "else")
-      i = group(a, i + 1, "{") + 1;
-  } else if (t.s === "{" || t.s === "(") {
-    i = group(a, i, t.s) + 1;
-  } else {
-    i++;
-    if (a[i]?.s === "(")
-      i = group(a, i, "(") + 1;
-    if (a[i]?.s === "{")
-      i = group(a, i, "{") + 1;
-  }
-  return i;
-}
-function scanExpr(a, j) {
-  let i = scanAtom(a, j);
-  while (a[i]?.s === "+")
-    i = scanAtom(a, i + 1);
-  return i;
-}
-function scanValAtom(a, k) {
-  if (a[k]?.s === "-")
-    k++;
-  if (a[k]?.s === "(")
-    k = group(a, k, "(") + 1;
-  else {
-    if (!a[k])
-      fail(a.at(-1), "Expected value");
-    k++;
-  }
-  if (a[k]?.s === ".") {
-    if (!a[k + 1])
-      fail(a[k], "Expected key");
-    k += 2;
-  }
-  return k;
-}
-function scanStaticVal(a, j) {
-  const t = a[j];
-  if (!t)
-    fail(a.at(-1), "Expected value");
-  if (t.s === "{" || t.s === "[")
-    return group(a, j, t.s) + 1;
-  let i = scanValAtom(a, j);
-  while (a[i] && "+-*/%".includes(a[i].s))
-    i = scanValAtom(a, i + 1);
-  return i;
-}
-function scanCond(a, j) {
-  let i = j;
-  if (a[i]?.s === "!")
-    i++;
-  if ((a[i]?.s === "any" || a[i]?.s === "all") && a[i + 1]?.s === "(")
-    return group(a, i + 1, "(") + 1;
-  i = scanValAtom(a, i);
-  if (a[i] && comparisons.has(a[i].s))
-    i = scanValAtom(a, i + 1);
-  return i;
-}
-function compile(source) {
-  const defs = parse(source), entry = defs.at(-1);
-  const result = {
-    name: entry.name.s,
-    nodes: [],
-    edges: [],
-    inputs: [],
-    outputs: []
-  };
-  const bindings = [];
-  const accs = new WeakMap;
-  const pending = new Map;
-  function inline(def, args) {
-    let scope = { map: new Map, nodes: new Map };
-    let lastNodeId;
-    def.params.forEach((p, i) => {
-      const constant = p[0]?.s === "const", t = p[constant ? 1 : 0] ?? fail(def.name, "Expected parameter");
-      if (p.length !== (constant ? 2 : 1) || scope.map.has(t.s) || !keyVarRe.test(t.s) && !identRe.test(t.s) || constant && t.s.startsWith("$"))
-        fail(t, "Invalid parameter");
-      if (args)
-        scope.map.set(t.s, args[i]);
-      else if (constant)
-        scope.map.set(t.s, 60);
-      else if (t.s.startsWith("$"))
-        scope.map.set(t.s, t.s.slice(1));
-      else {
-        result.inputs.push(t.s);
-        scope.map.set(t.s, () => [t.s]);
-      }
-    });
-    function key(t) {
-      if (!t || !keyRe.test(t.s))
-        fail(t ?? def.name, "Expected key");
-      if (!t.s.startsWith("$"))
-        return t.s;
-      const k = lookup(scope, t.s);
-      return typeof k === "string" ? k : fail(t, "Unknown key " + t.s);
-    }
-    function num(a) {
-      const t = a.at(-1);
-      if (!t)
-        return;
-      if (a.length === 1 || a.length === 2 && a[0].s === "-") {
-        const v = lookup(scope, t.s) ?? Number(t.s);
-        if (typeof v === "number" && Number.isInteger(v))
-          return (a.length === 2 ? -v : v) | 0;
-        return;
-      }
-      if (!a.every((x) => "+-*/%()".includes(x.s) || typeof lookup(scope, x.s) === "number" || /^(?:0x[\da-fA-F]+|\d+)$/.test(x.s)))
-        return;
-      const v = evalFloat(a);
-      if (Number.isFinite(v) && Number.isInteger(v))
-        return v | 0;
-    }
-    function integer(a) {
-      return num(a) ?? fail(a[0] ?? def.name, "Expected integer");
-    }
-    function evalFloat(a) {
-      a = strip(a);
-      let depth = 0;
-      for (let i = a.length - 1;i > 0; i--) {
-        const s = a[i].s;
-        if (s === ")" || s === "}" || s === "]")
-          depth++;
-        else if (s === "(" || s === "{" || s === "[")
-          depth--;
-        else if (depth === 0 && (s === "+" || s === "-" && !"+-*/%([".includes(a[i - 1].s)))
-          return s === "+" ? evalFloat(a.slice(0, i)) + evalFloat(a.slice(i + 1)) : evalFloat(a.slice(0, i)) - evalFloat(a.slice(i + 1));
-      }
-      depth = 0;
-      for (let i = a.length - 1;i > 0; i--) {
-        const s = a[i].s;
-        if (s === ")" || s === "}" || s === "]")
-          depth++;
-        else if (s === "(" || s === "{" || s === "[")
-          depth--;
-        else if (depth === 0 && (s === "*" || s === "/" || s === "%")) {
-          const l = evalFloat(a.slice(0, i)), r = evalFloat(a.slice(i + 1));
-          return s === "*" ? l * r : s === "/" ? l / r : l % r;
-        }
-      }
-      if (a[0]?.s === "-")
-        return -evalFloat(a.slice(1));
-      if (a.length === 1) {
-        const v = lookup(scope, a[0].s) ?? Number(a[0].s);
-        if (typeof v === "number" && Number.isFinite(v))
-          return v;
-      }
-      return fail(a[0] ?? def.name, "Expected number");
-    }
-    function parseStaticVal(a) {
-      a = strip(a);
-      const t = a[0] ?? fail(def.name, "Expected value");
-      if (a.length === 1) {
-        if (t.s === "true")
-          return true;
-        if (t.s === "false")
-          return false;
-        if (t.s.startsWith('"'))
-          return JSON.parse(t.s);
-        const sv = lookup(scope, t.s);
-        if (typeof sv === "number" || typeof sv === "string")
-          return sv;
-        if (/^(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)$/.test(t.s))
-          return Number(t.s);
-        return t.s;
-      }
-      if (t.s === "{" && group(a, 0, "{") === a.length - 1) {
-        const obj = {};
-        for (const e of split(a.slice(1, -1), ",").filter((x) => x.length)) {
-          if (e[1]?.s !== ":" || e.length < 3)
-            fail(e[0] ?? t, "Expected key: value");
-          obj[e[0].s] = parseStaticVal(e.slice(2));
-        }
-        return obj;
-      }
-      if (t.s === "[" && group(a, 0, "[") === a.length - 1)
-        return split(a.slice(1, -1), ",").filter((x) => x.length).map(parseStaticVal);
-      return evalFloat(a);
-    }
-    function display(b) {
-      return b.map((x) => x.s.startsWith("$") ? key(x) : typeof lookup(scope, x.s) === "number" ? String(lookup(scope, x.s)) : x.s).join(" ").replace(/ *\. */g, ".").replace(/ +([,):])/g, "$1").replace(/\( /g, "(");
-    }
-    function makeReader(reads, label, fallback) {
-      function read(b, pinned) {
-        const mask = { red: false, green: false };
-        reads.push({
-          mask,
-          net: wire(b, label, true),
-          at: b[0] ?? fallback,
-          pinned
-        });
-        return mask;
-      }
-      function ref(b) {
-        if (b.length < 3 || b.at(-2)?.s !== ".")
-          fail(b[0] ?? fallback, "Expected wire.key");
-        return { sig: signal(key(b.at(-1))), mask: read(b.slice(0, -2)) };
-      }
-      function operand(b, side, dec = false) {
-        const n = num(b);
-        if (n !== undefined)
-          return { [dec ? "constant" : side + "_constant"]: n };
-        const r = ref(b);
-        return {
-          [side + "_signal"]: r.sig,
-          [side + "_signal_networks"]: r.mask
-        };
-      }
-      function dnf(b) {
-        b = strip(b);
-        const or = split(b, "||");
-        if (or.length > 1)
-          return or.flatMap(dnf);
-        const and = split(b, "&&");
-        if (and.length > 1)
-          return and.map(dnf).reduce((x, y) => {
-            if (x.length * y.length > 4096)
-              fail(fallback, "Condition too large");
-            return x.flatMap((l) => y.map((r) => l.concat(r)));
-          });
-        const wild = b[0]?.s === "any" || b[0]?.s === "all" ? b[0].s : null;
-        if (wild)
-          b = strip(b.slice(1));
-        const i = b.findIndex((x) => comparisons.has(x.s));
-        const neg = b[0]?.s === "!";
-        const lhs = b.slice(neg ? 1 : 0, i < 0 ? undefined : i);
-        if (neg && i >= 0)
-          fail(b[0]);
-        const r = wild ? { sig: signal(wild), mask: read(lhs) } : ref(lhs);
-        return [
-          [
-            {
-              first_signal: r.sig,
-              first_signal_networks: r.mask,
-              comparator: i < 0 ? neg ? "=" : "≠" : comparisons.get(b[i].s),
-              ...i < 0 ? { constant: 0 } : operand(b.slice(i + 1), "second", true)
-            }
-          ]
-        ];
-      }
-      return { read, ref, operand, dnf };
-    }
-    function applyNodeField(nodeId, field, valTokens, errTok) {
-      const node = result.nodes[nodeId - 1];
-      if (field === "x" || field === "y") {
-        (node.pos ??= {})[field] = evalFloat(valTokens);
-        return;
-      }
-      if (field === "direction") {
-        const d = evalFloat(valTokens);
-        if (!Number.isInteger(d) || d < 0 || d > 15)
-          fail(valTokens[0] ?? errTok, "direction must be an integer 0..15");
-        (node.pos ??= {}).direction = d;
-        return;
-      }
-      if (node.kind !== "entity")
-        fail(errTok, "Combinators only accept x, y, direction fields");
-      const unwrapped = valTokens[0]?.s === "{" && group(valTokens, 0, "{") === valTokens.length - 1 ? valTokens.slice(1, -1) : valTokens;
-      if (field === "enable") {
-        const reads = pending.get(nodeId);
-        const groups = makeReader(reads, node.name, errTok).dnf(unwrapped);
-        if (groups.length !== 1 || groups[0].length !== 1)
-          fail(errTok, "Factorio entity enable supports a single condition");
-        const cond = { ...groups[0][0] };
-        delete cond.first_signal_networks;
-        delete cond.second_signal_networks;
-        node.behavior.circuit_enabled = true;
-        node.behavior.circuit_condition = cond;
-        node.lines.push("enable: " + display(unwrapped));
-        return;
-      }
-      if (unwrapped.length >= 3 && unwrapped.at(-2)?.s === "." && !unwrapped.some((x) => x.s === ":")) {
-        const reads = pending.get(nodeId);
-        const r = makeReader(reads, node.name, errTok).ref(unwrapped);
-        if (unwrapped.at(-1)?.s !== "*")
-          node.behavior[field] = r.sig;
-        node.lines.push(`${field}: ${display(unwrapped)}`);
-        return;
-      }
-      const val = parseStaticVal(valTokens);
-      if (ENTITY_PROPS.has(field))
-        (node.props ??= {})[field] = val;
-      else
-        node.behavior[field] = val;
-      node.lines.push(`${field}: ${display(valTokens)}`);
-    }
-    function wire(expr, label, onlyNet = false) {
-      const sc = scope;
-      if (expr.length === 2 && expr[0].s === "(" && expr[1].s === ")") {
-        lastNodeId = undefined;
-        return () => [];
-      }
-      const a = strip(expr), t = a[0] ?? fail(def.name, "Expected wire");
-      const merged = split(a, "+");
-      if (merged.length > 1) {
-        const nets = merged.map((b) => wire(b, label, onlyNet));
-        lastNodeId = undefined;
-        return () => nets.flatMap((n) => n());
-      }
-      if (a.length === 1 && !["{", "("].includes(t.s)) {
-        lastNodeId = undefined;
-        let busy = false;
-        return () => {
-          const n = lookup(sc, t.s);
-          if (typeof n !== "function")
-            fail(t, "Unknown wire " + t.s);
-          if (busy)
-            fail(t, "Feedback requires a tick { ... }");
-          busy = true;
-          const ids = n();
-          busy = false;
-          return ids;
-        };
-      }
-      if (!onlyNet && protoRe.test(t.s) && t.s !== "if") {
-        const hasParen = a[1]?.s === "(";
-        const closeParen = hasParen ? group(a, 1) : -1;
-        const hasBrace = hasParen ? a[closeParen + 1]?.s === "{" : a[1]?.s === "{";
-        const sub = hasParen && !hasBrace && closeParen === a.length - 1 ? defs.slice(0, defs.indexOf(def)).find((d) => d.name.s === t.s) : undefined;
-        if (sub) {
-          const params = a.length === 3 ? [] : split(a.slice(2, -1), ",");
-          if (params.length !== sub.params.length)
-            fail(t, "Wrong argument count");
-          const out = inline(sub, params.map((b, i) => {
-            const p = sub.params[i][0].s;
-            if (p === "const")
-              return integer(b);
-            if (p.startsWith("$"))
-              return b.length === 1 ? key(b[0]) : fail(t, "Expected key");
-            return wire(b, label);
-          }));
-          lastNodeId = undefined;
-          return out;
-        }
-        if (hasParen || hasBrace) {
-          const braceIdx = hasParen ? closeParen + 1 : 1;
-          const endIdx = hasBrace ? group(a, braceIdx, "{") : closeParen;
-          if (endIdx !== a.length - 1)
-            fail(a[endIdx + 1] ?? t);
-          const id = result.nodes.length + 1;
-          const reads = [];
-          result.nodes.push({
-            id,
-            kind: "entity",
-            line: t.line,
-            entity: t.s,
-            behavior: {},
-            lines: [t.s],
-            name: label
-          });
-          pending.set(id, reads);
-          const { read } = makeReader(reads, label, t);
-          if (hasParen) {
-            const wArgs = closeParen === 2 ? [] : split(a.slice(2, closeParen), ",").filter((x) => x.length);
-            for (const wa of wArgs) {
-              if ((wa[0]?.s === "R" || wa[0]?.s === "G") && wa[1]?.s === ":") {
-                if (wa.length < 3)
-                  fail(wa[0], "Expected wire after " + wa[0].s + ":");
-                read(wa.slice(2), wa[0].s === "R" ? 1 : 2);
-              } else {
-                read(wa);
-              }
-            }
-          }
-          if (hasBrace) {
-            for (const e of split(a.slice(braceIdx + 1, endIdx), ",").filter((x) => x.length)) {
-              if (e[1]?.s !== ":" || e.length < 3)
-                fail(e[0] ?? t, "Expected key: value");
-              applyNodeField(id, e[0].s, e.slice(2), e[0]);
-            }
-          }
-          lastNodeId = id;
-          return () => [id];
-        }
-      }
-      if (onlyNet)
-        fail(t, "Expected wire or wire merge");
-      const reads = [];
-      const { read, ref, operand, dnf } = makeReader(reads, label, t);
-      function emit(kind, behavior, ...lines) {
-        const id = result.nodes.length + 1;
-        result.nodes.push({
-          id,
-          kind,
-          line: t.line,
-          behavior,
-          lines,
-          name: label
-        });
-        pending.set(id, reads);
-        lastNodeId = id;
-        return () => [id];
-      }
-      function entries(b) {
-        return split(b, ",").filter((e) => e.length > 0).map((e) => {
-          if (e[1]?.s !== ":" || e.length < 3)
-            fail(e[0] ?? t, "Expected key: value");
-          return { dst: key(e[0]), v: e.slice(2) };
-        });
-      }
-      function outputs(b) {
-        return entries(b).map(({ dst, v }) => {
-          const n = num(v);
-          return {
-            signal: signal(dst),
-            ...n === undefined ? { networks: ref(v).mask } : {
-              copy_count_from_input: false,
-              ...n === 1 ? {} : { constant: n }
-            }
-          };
-        });
-      }
-      function decide(c, yes, no) {
-        const conditions = dnf(c).flatMap((g, i) => g.map((o, j) => ({
-          ...o,
-          ...i || j ? { compare_type: j ? "and" : "or" } : {}
-        })));
-        return emit("decider", {
-          decider_conditions: {
-            conditions,
-            outputs: outputs(yes),
-            else_outputs: no ? outputs(no) : []
-          }
-        }, "IF " + display(c), "→ " + display(yes), ...no ? ["ELSE " + display(no)] : []);
-      }
-      if (t.s === "if") {
-        let curly = function() {
-          const j = group(a, i, "{"), v = a.slice(i + 1, j);
-          i = j + 1;
-          return v;
-        };
-        let i = 1;
-        const c = curly(), yes = curly();
-        let no;
-        if (a[i]?.s === "else") {
-          i++;
-          no = curly();
-        }
-        if (i !== a.length)
-          fail(a[i]);
-        return decide(c, yes, no);
-      }
-      if (t.s !== "{" || group(a, 0, "{") !== a.length - 1)
-        fail(t, "Use { ... } for tick operations");
-      const b = a.slice(1, -1);
-      if (b[0]?.s === "if") {
-        const parts = split(b.slice(1), "else"), pair = split(parts[0], "=>");
-        if (parts.length > 2 || pair.length !== 2 || parts[1] && parts[1][0]?.s !== "=>")
-          fail(t, "Expected if condition => outputs");
-        return decide(pair[0], pair[1], parts[1]?.slice(1));
-      }
-      if (b[1]?.s === "(") {
-        const op = b[0].s, p = split(b.slice(2, -1), ",");
-        const arity = new Map(Object.entries({
-          select: 3,
-          count: 2,
-          random: 2,
-          stack_size: 1,
-          rocket_capacity: 1,
-          quality: 3
-        }));
-        if (arity.get(op) !== p.length || group(b, 1) !== b.length - 1)
-          fail(b[0], "Invalid selector");
-        read(p[0]);
-        const option = (i) => p[i].length === 1 ? p[i][0] : fail(t, "Expected selector option");
-        const behavior = { operation: op.replace("_", "-") };
-        if (op === "select") {
-          if (!["asc", "desc"].includes(option(1).s))
-            fail(option(1), "Expected asc or desc");
-          behavior.select_max = option(1).s === "desc";
-          behavior.index_constant = integer(p[2]);
-        }
-        if (op === "count")
-          behavior.count_signal = signal(key(option(1)));
-        if (op === "random")
-          behavior.random_update_interval = integer(p[1]);
-        if (op === "quality") {
-          behavior.operation = "quality-filter";
-          behavior.quality_filter = {
-            quality: key(option(2)),
-            comparator: comparisons.get(option(1).s) ?? fail(option(1), "Expected comparison")
-          };
-        }
-        return emit("selector", behavior, display(b));
-      }
-      if (!b.some((x) => x.s === ":"))
-        return emit("arith", {
-          arithmetic_conditions: {
-            first_signal: signal("*"),
-            first_signal_networks: read(b),
-            second_constant: 0,
-            operation: "+",
-            output_signal: signal("*")
-          }
-        }, display(b) + " → * (1 tick)");
-      const es = entries(b);
-      if (es.length > 1 || num(es[0].v) !== undefined) {
-        const filters = es.map(({ dst, v }, i) => ({
-          index: i + 1,
-          ...signal(dst),
-          quality: "normal",
-          comparator: "=",
-          count: integer(v)
-        }));
-        return emit("const", { sections: { sections: [{ index: 1, filters }] } }, ...split(b, ",").map(display));
-      }
-      const { dst, v } = es[0];
-      let i = v[0].s === "(" ? group(v, 0) + 1 : v[0].s === "-" ? 2 : 1;
-      if (v[i]?.s === ".")
-        i += 2;
-      const op = v[i]?.s ?? "+";
-      if (!"+ - * / % ^ << >> AND OR XOR & |".split(" ").includes(op))
-        fail(v[i], "Invalid operation");
-      const rhs = v.slice(i + 1);
-      if (rhs.at(-1)?.s === "*")
-        fail(rhs.at(-1), "Expected scalar");
-      return emit("arith", {
-        arithmetic_conditions: {
-          ...operand(v.slice(0, i), "first"),
-          ...i === v.length ? { second_constant: 0 } : operand(rhs, "second"),
-          operation: op === "&" ? "AND" : op === "|" ? "OR" : op,
-          output_signal: signal(dst)
-        }
-      }, display(v) + " → " + dst);
-    }
-    function exec(stmts, allowReturn) {
-      let i = 0;
-      while (i < stmts.length) {
-        const tok = stmts[i];
-        if (tok.s === "let") {
-          const name = stmts[i + 1];
-          if (!name || !identRe.test(name.s) && !keyVarRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
-            fail(tok, "Expected let name = expression (unique name)");
-          if (name.s.startsWith("$")) {
-            scope.map.set(name.s, key(stmts[i + 3]));
-            i += 4;
-          } else {
-            const j = i + 3;
-            i = scanExpr(stmts, j);
-            const net = wire(stmts.slice(j, i), name.s);
-            const parts = [net];
-            const acc = () => parts.flatMap((p) => p());
-            accs.set(acc, parts);
-            scope.map.set(name.s, acc);
-            if (lastNodeId !== undefined)
-              scope.nodes.set(name.s, lastNodeId);
-          }
-        } else if (tok.s === "const") {
-          const name = stmts[i + 1];
-          if (!name || !identRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
-            fail(tok, "Expected const name = integer (unique name)");
-          const j = i + 3;
-          i = scanStaticVal(stmts, j);
-          scope.map.set(name.s, integer(stmts.slice(j, i)));
-        } else if (tok.s === "for") {
-          let pIdx = i + 1;
-          let pats;
-          if (stmts[pIdx]?.s === "(") {
-            const closeP = group(stmts, pIdx);
-            pats = split(stmts.slice(pIdx + 1, closeP), ",").map((x) => x.length === 1 ? x[0] : fail(x[0] ?? tok, "Expected loop variable"));
-            pIdx = closeP + 1;
-          } else {
-            pats = [stmts[pIdx] ?? fail(tok, "Expected loop variable")];
-            pIdx++;
-          }
-          for (const p of pats)
-            if (!identRe.test(p.s) && !keyVarRe.test(p.s))
-              fail(p, "Invalid loop variable");
-          if (stmts[pIdx]?.s !== "in")
-            fail(stmts[pIdx] ?? tok, "Expected in");
-          const listStart = pIdx + 1;
-          let bodyStart;
-          let rows = [];
-          if (stmts[listStart]?.s === "[") {
-            const listEnd = group(stmts, listStart, "[");
-            bodyStart = listEnd + 1;
-            const items = split(stmts.slice(listStart + 1, listEnd), ",").filter((x) => x.length);
-            rows = items.map((item) => {
-              const vals = pats.length > 1 ? item[0]?.s === "(" && group(item, 0) === item.length - 1 ? split(item.slice(1, -1), ",") : fail(item[0], `Expected tuple of length ${pats.length}`) : [item];
-              if (vals.length !== pats.length)
-                fail(item[0], `Expected ${pats.length} values`);
-              return vals;
-            });
-          } else {
-            if (pats.length !== 1 || pats[0].s.startsWith("$"))
-              fail(pats[0], "Range loop requires a single integer variable");
-            let rEnd = listStart;
-            while (rEnd < stmts.length && stmts[rEnd].s !== "(")
-              rEnd++;
-            if (stmts[rEnd]?.s !== "(")
-              fail(tok, "Expected ( for loop body");
-            const bounds = split(stmts.slice(listStart, rEnd), "..");
-            if (bounds.length !== 2)
-              fail(stmts[listStart] ?? tok, "Expected start..end range");
-            const lo = integer(bounds[0]), hi = integer(bounds[1]);
-            for (let n = lo;n < hi; n++)
-              rows.push([n]);
-            bodyStart = rEnd;
-          }
-          const bodyEnd = group(stmts, bodyStart, "(");
-          const loopBody = stmts.slice(bodyStart + 1, bodyEnd);
-          for (const vals of rows) {
-            const child = {
-              map: new Map,
-              nodes: new Map,
-              parent: scope
-            };
-            pats.forEach((p, idx) => {
-              const v = vals[idx];
-              if (typeof v === "number") {
-                child.map.set(p.s, v);
-              } else if (Array.isArray(v)) {
-                if (p.s.startsWith("$")) {
-                  child.map.set(p.s, v.length === 1 ? key(v[0]) : fail(v[0], "Expected key"));
-                } else {
-                  const sv = parseStaticVal(v);
-                  child.map.set(p.s, typeof sv === "number" ? sv : wire(v, p.s, true));
-                }
-              }
-            });
-            const prev = scope;
-            scope = child;
-            exec(loopBody, false);
-            for (const v of child.map.values())
-              if (typeof v === "function")
-                bindings.push(v);
-            scope = prev;
-          }
-          i = bodyEnd + 1;
-        } else if (tok.s === "return") {
-          if (!allowReturn)
-            fail(tok, "return is not allowed inside for");
-          return wire(stmts.slice(i + 1), "out");
-        } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "+=") {
-          let owner = scope;
-          while (owner && !owner.map.has(tok.s))
-            owner = owner.parent;
-          const target = owner?.map.get(tok.s);
-          const parts = typeof target === "function" ? accs.get(target) : undefined;
-          if (!owner || !parts)
-            fail(tok, "Can only += onto a wire declared with let");
-          const j = i + 2;
-          i = scanExpr(stmts, j);
-          parts.push(wire(stmts.slice(j, i), tok.s));
-          owner.nodes.delete(tok.s);
-        } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "." && stmts[i + 3]?.s === "=") {
-          const nodeId = lookupNode(scope, tok.s);
-          if (nodeId === undefined)
-            fail(tok, "Can only set fields on a single combinator or entity");
-          const field = stmts[i + 2];
-          const rhs = i + 4;
-          const end = field.s === "enable" ? stmts[rhs]?.s === "{" ? group(stmts, rhs, "{") + 1 : scanCond(stmts, rhs) : scanStaticVal(stmts, rhs);
-          applyNodeField(nodeId, field.s, stmts.slice(rhs, end), field);
-          i = end;
-        } else if (protoRe.test(tok.s) && (stmts[i + 1]?.s === "(" || stmts[i + 1]?.s === "{")) {
-          const end = scanExpr(stmts, i);
-          wire(stmts.slice(i, end), tok.s);
-          i = end;
-        } else {
-          fail(tok, "Unexpected token " + tok.s);
-        }
-      }
-    }
-    const output = exec(def.body, true) ?? (() => []);
-    for (const v of scope.map.values())
-      if (typeof v === "function")
-        bindings.push(v);
-    return output;
-  }
-  result.outputs = inline(entry)();
-  for (const resolve of bindings)
-    resolve();
-  for (const [to, reads] of pending) {
-    const nets = new Map;
-    const used = new Map;
-    const assign = (r) => {
-      const ids = [...new Set(r.net())].sort(), k = JSON.stringify(ids);
-      let color = nets.get(k);
-      if (r.pinned) {
-        if (color && color !== r.pinned)
-          fail(r.at, "Same wire cannot be pinned to both R and G");
-        const owner = used.get(r.pinned);
-        if (owner && owner !== k)
-          fail(r.at, `Two distinct wires pinned to ${r.pinned === 1 ? "R" : "G"}`);
-        color = r.pinned;
-      } else if (!color) {
-        if (used.size === 2)
-          fail(r.at, "Factorio only has 2 input wires (R and G); merge wires with +");
-        color = used.has(1) ? 2 : 1;
-      }
-      if (!nets.has(k)) {
-        nets.set(k, color);
-        used.set(color, k);
-        for (const from of ids)
-          result.edges.push({ from, to, color });
-      }
-      r.mask.red = color === 1;
-      r.mask.green = color === 2;
-    };
-    for (const r of reads)
-      if (r.pinned)
-        assign(r);
-    for (const r of reads)
-      if (!r.pinned)
-        assign(r);
-  }
-  return result;
-}
-
-// src/blueprint.ts
-function buildBlueprint(c) {
-  const cols = Math.ceil(Math.sqrt(c.nodes.length));
-  const dx = c.nodes.length <= 9 ? 3 : 2;
-  const dy = c.nodes.length <= 9 ? 2 : 1;
-  const singlePin = (kind) => kind === "const" || kind === "entity";
-  const combNames = {
-    const: "constant-combinator",
-    arith: "arithmetic-combinator",
-    selector: "selector-combinator",
-    decider: "decider-combinator"
-  };
-  const entities = c.nodes.map(({ id, kind, entity, pos, props, behavior }, i) => ({
-    entity_number: id,
-    name: kind === "entity" ? entity : combNames[kind],
-    position: {
-      x: pos?.x ?? i % cols * dx + (singlePin(kind) ? 0.5 : 1),
-      y: pos?.y ?? Math.floor(i / cols) * dy + 0.5
-    },
-    ...kind === "entity" ? pos?.direction ? { direction: pos.direction } : {} : { direction: pos?.direction ?? 4 },
-    control_behavior: behavior,
-    ...props ?? {}
-  }));
-  const parent = new Map;
-  const find = (x) => {
-    let r = x;
-    while (parent.has(r) && parent.get(r) !== r)
-      r = parent.get(r);
-    let cur = x;
-    while (cur !== r) {
-      const n = parent.get(cur);
-      parent.set(cur, r);
-      cur = n;
-    }
-    return r;
-  };
-  const wires = [];
-  const connect = (a, ca, b, cb) => {
-    const ka = `${a}:${ca}`, kb = `${b}:${cb}`;
-    if (!parent.has(ka))
-      parent.set(ka, ka);
-    if (!parent.has(kb))
-      parent.set(kb, kb);
-    const ra = find(ka), rb = find(kb);
-    if (ra === rb)
-      return;
-    parent.set(ra, rb);
-    wires.push([a, ca, b, cb]);
-  };
-  for (const { from, to, color } of c.edges)
-    if (typeof from === "number")
-      connect(from, singlePin(c.nodes[from - 1].kind) ? color : color + 2, to, color);
-  const outputs = [
-    ...new Set(c.outputs.filter((id) => typeof id === "number"))
-  ];
-  const color = c.edges.some((e) => typeof e.from === "number" && outputs.includes(e.from) && e.color === 1) ? 2 : 1;
-  const connector = (id) => singlePin(c.nodes[id - 1].kind) ? color : color + 2;
-  for (let i = 1;i < outputs.length; i++) {
-    const a = outputs[i - 1], b = outputs[i];
-    connect(a, connector(a), b, connector(b));
-  }
-  return {
-    blueprint: {
-      item: "blueprint",
-      label: `Bus: ${c.name}`,
-      version: 562954249633792,
-      icons: entities.slice(0, 1).map((e) => ({ signal: { name: e.name }, index: 1 })),
-      entities,
-      wires
-    }
-  };
-}
-async function pipeStream(data, stream) {
-  const writer = stream.writable.getWriter();
-  writer.write(data);
-  writer.close();
-  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
-}
-function toBase64(bytes) {
-  let bin = "";
-  for (let i = 0;i < bytes.length; i += 32768)
-    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return btoa(bin);
-}
-function fromBase64(s) {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0;i < bin.length; i++)
-    out[i] = bin.charCodeAt(i);
-  return out;
-}
-async function encodeBlueprint(bp) {
-  const raw = new TextEncoder().encode(JSON.stringify(bp));
-  const compressed = await pipeStream(raw, new CompressionStream("deflate"));
-  return "0" + toBase64(compressed);
-}
-async function decodeBlueprint(s) {
-  const compressed = fromBase64(s.slice(1));
-  const raw = await pipeStream(compressed, new DecompressionStream("deflate"));
-  return JSON.parse(new TextDecoder().decode(raw));
-}
-
 // src/sprite-meta.ts
 var SHEET_DIMS = {
   "arithmetic-combinator.png": [1024, 128],
@@ -1866,6 +915,1097 @@ var ICON_MANIFEST = {
   "recipe:light-oil-cracking": "recipe_light-oil-cracking.png"
 };
 
+// src/bus.ts
+var start = { s: "main", line: 1, col: 1 };
+function fail(t = start, msg = "Invalid expression") {
+  throw Error("Line " + t.line + ", column " + t.col + ": " + msg);
+}
+function lex(source) {
+  const tokens = [];
+  source.split(`
+`).forEach((line, i) => {
+    for (const m of line.replace(/\/\/.*/, "").matchAll(/"(?:\\.|[^"\\])*"|(?:virtual|item|recipe|fluid|entity|space-location|asteroid-chunk|quality)::[\w-]+(?:@[\w-]+)?|\$[\p{L}\p{N}_]+|[a-zA-Z_]\w*(?:-[\w]+)*(?:@[\w-]+)?|0x[\da-fA-F]+|\d+\.\d+|\d+|\.\.|\+=|&&|\|\||=>|==|!=|<=|>=|<<|>>|\S/gu))
+      tokens.push({ s: m[0], line: i + 1, col: m.index + 1 });
+  });
+  return tokens;
+}
+function group(a, i, open = "(") {
+  if (a[i]?.s !== open)
+    fail(a[i] ?? a.at(-1), "Expected " + open);
+  const stack = [];
+  for (let j = i;j < a.length; j++) {
+    const s = a[j].s;
+    if (s === "(" || s === "{" || s === "[")
+      stack.push(s === "(" ? ")" : s === "{" ? "}" : "]");
+    if (s === ")" || s === "}" || s === "]") {
+      if (stack.pop() !== s)
+        fail(a[j], "Unexpected " + s);
+      if (!stack.length)
+        return j;
+    }
+  }
+  return fail(a[i], "Unclosed " + open);
+}
+function split(a, sep) {
+  const parts = [];
+  let k = 0;
+  for (let i = 0;i < a.length; i++) {
+    const s = a[i].s;
+    if (s === "(" || s === "{" || s === "[")
+      i = group(a, i, s);
+    else if (s === sep) {
+      parts.push(a.slice(k, i));
+      k = i + 1;
+    }
+  }
+  parts.push(a.slice(k));
+  return parts;
+}
+function strip(a) {
+  while (a[0]?.s === "(" && group(a, 0) === a.length - 1)
+    a = a.slice(1, -1);
+  return a;
+}
+function parse(source) {
+  const a = lex(source), defs = new Map;
+  let i = 0;
+  function block() {
+    const j = group(a, i), b = a.slice(i + 1, j);
+    i = j + 1;
+    return b;
+  }
+  const isFn = (s) => s === "fn" || s === "circuit";
+  if (!isFn(a[0]?.s))
+    defs.set("main", { name: start, params: [], body: a });
+  while (isFn(a[i]?.s)) {
+    const name = a[i + 1] ?? fail(a[i], "Expected fn/circuit name");
+    if (!/^[a-zA-Z_]\w*$/.test(name.s))
+      fail(name, "Invalid fn/circuit name");
+    i += 2;
+    const p = block();
+    if (defs.has(name.s))
+      fail(name, "Duplicate fn/circuit");
+    defs.set(name.s, {
+      name,
+      params: p.length ? split(p, ",") : [],
+      body: block()
+    });
+  }
+  if (i && i < a.length)
+    fail(a[i], "Expected fn or circuit");
+  return [...defs.values()];
+}
+var fluids = new Set("water steam crude-oil heavy-oil light-oil petroleum-gas lubricant sulfuric-acid molten-iron molten-copper lava thruster-fuel thruster-oxidizer".split(" "));
+var QUALITIES = ["normal", "uncommon", "rare", "epic", "legendary"];
+var SIGNAL_TYPES = [
+  "item",
+  "fluid",
+  "virtual",
+  "entity",
+  "recipe",
+  "space-location",
+  "asteroid-chunk",
+  "quality"
+];
+var WILDCARD_NAMES = new Set([
+  "signal-each",
+  "signal-anything",
+  "signal-everything"
+]);
+var ALL_SIGNALS = (() => {
+  const base = Object.keys(ICON_MANIFEST).map((k) => {
+    const idx = k.indexOf(":");
+    return [k.slice(0, idx), k.slice(idx + 1)];
+  }).filter(([, name]) => !WILDCARD_NAMES.has(name)).sort((a, b) => {
+    const ta = SIGNAL_TYPES.indexOf(a[0]);
+    const tb = SIGNAL_TYPES.indexOf(b[0]);
+    if (ta !== tb)
+      return (ta < 0 ? 99 : ta) - (tb < 0 ? 99 : tb);
+    return a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0;
+  });
+  const out = [];
+  for (const q of QUALITIES) {
+    for (const [type, name] of base) {
+      out.push(q === "normal" ? `${type}::${name}` : `${type}::${name}@${q}`);
+    }
+  }
+  return out;
+})();
+function signal(k) {
+  const at = k.lastIndexOf("@");
+  const quality = at > 0 ? k.slice(at + 1) : undefined;
+  const raw = at > 0 ? k.slice(0, at) : k;
+  const q = quality && quality !== "normal" ? { quality } : {};
+  const [prefix, name] = raw.split("::");
+  if (name)
+    return prefix === "item" ? { name, ...q } : { type: prefix, name, ...q };
+  let s = raw;
+  if (s === "*")
+    s = "each";
+  if (s === "any")
+    s = "anything";
+  if (s === "all")
+    s = "everything";
+  if (/^([0-9A-Z]|red|green|blue|yellow|pink|cyan|white|grey|black|check|info|dot|everything|anything|each)$/.test(s))
+    return { type: "virtual", name: "signal-" + s, ...q };
+  if (fluids.has(s))
+    return { type: "fluid", name: s, ...q };
+  if (s.endsWith("-reprocessing"))
+    return { type: "recipe", name: s, ...q };
+  return { name: s, ...q };
+}
+var comparisons = new Map(Object.entries({
+  "==": "=",
+  "!=": "≠",
+  "<": "<",
+  ">": ">",
+  "<=": "≤",
+  ">=": "≥"
+}));
+var ENTITY_PROPS = new Set([
+  "always_on",
+  "color",
+  "recipe",
+  "bar",
+  "filters",
+  "request_filters",
+  "override_stack_size",
+  "station",
+  "manual_trains_limit",
+  "tag"
+]);
+var keyVarRe = /^\$[\p{L}\p{N}_]+$/u;
+var keyRe = /^(?:\*|\$[\p{L}\p{N}_]+|[\w-]+(?:@[\w-]+)?|(?:virtual|item|recipe|fluid|entity|space-location|asteroid-chunk|quality)::[\w-]+(?:@[\w-]+)?)$/u;
+var identRe = /^[a-zA-Z_]\w*$/;
+var protoRe = /^[a-zA-Z_][\w-]*$/;
+function lookup(sc, name) {
+  for (let s = sc;s; s = s.parent)
+    if (s.map.has(name))
+      return s.map.get(name);
+}
+function lookupNode(sc, name) {
+  for (let s = sc;s; s = s.parent)
+    if (s.nodes.has(name))
+      return s.nodes.get(name);
+}
+function scanAtom(a, j) {
+  const t = a[j];
+  if (!t)
+    fail(a.at(-1), "Expected expression");
+  let i = j;
+  if (t.s === "if") {
+    i = group(a, i + 1, "{") + 1;
+    i = group(a, i, "{") + 1;
+    if (a[i]?.s === "else")
+      i = group(a, i + 1, "{") + 1;
+  } else if (t.s === "{" || t.s === "(") {
+    i = group(a, i, t.s) + 1;
+  } else {
+    i++;
+    if (a[i]?.s === "(")
+      i = group(a, i, "(") + 1;
+    if (a[i]?.s === "{")
+      i = group(a, i, "{") + 1;
+  }
+  return i;
+}
+function scanExpr(a, j) {
+  let i = scanAtom(a, j);
+  while (a[i]?.s === "+")
+    i = scanAtom(a, i + 1);
+  return i;
+}
+function scanValAtom(a, k) {
+  if (a[k]?.s === "-")
+    k++;
+  if (a[k]?.s === "(")
+    k = group(a, k, "(") + 1;
+  else {
+    if (!a[k])
+      fail(a.at(-1), "Expected value");
+    k++;
+  }
+  if (a[k]?.s === ".") {
+    if (!a[k + 1])
+      fail(a[k], "Expected key");
+    k += 2;
+  }
+  return k;
+}
+function scanStaticVal(a, j) {
+  const t = a[j];
+  if (!t)
+    fail(a.at(-1), "Expected value");
+  if (t.s === "{" || t.s === "[")
+    return group(a, j, t.s) + 1;
+  let i = scanValAtom(a, j);
+  while (a[i] && ["+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^"].includes(a[i].s))
+    i = scanValAtom(a, i + 1);
+  return i;
+}
+function scanCond(a, j) {
+  let i = j;
+  if (a[i]?.s === "!")
+    i++;
+  if ((a[i]?.s === "any" || a[i]?.s === "all") && a[i + 1]?.s === "(")
+    return group(a, i + 1, "(") + 1;
+  i = scanValAtom(a, i);
+  if (a[i] && comparisons.has(a[i].s))
+    i = scanValAtom(a, i + 1);
+  return i;
+}
+function compile(source) {
+  const defs = parse(source), entry = defs.at(-1);
+  const result = {
+    name: entry.name.s,
+    nodes: [],
+    edges: [],
+    inputs: [],
+    outputs: []
+  };
+  const bindings = [];
+  const accs = new WeakMap;
+  const pending = new Map;
+  function inline(def, args) {
+    let scope = { map: new Map, nodes: new Map };
+    let lastNodeId;
+    def.params.forEach((p, i) => {
+      const constant = p[0]?.s === "const", t = p[constant ? 1 : 0] ?? fail(def.name, "Expected parameter");
+      if (p.length !== (constant ? 2 : 1) || scope.map.has(t.s) || !keyVarRe.test(t.s) && !identRe.test(t.s) || constant && t.s.startsWith("$"))
+        fail(t, "Invalid parameter");
+      if (args)
+        scope.map.set(t.s, args[i]);
+      else if (constant)
+        scope.map.set(t.s, 60);
+      else if (t.s.startsWith("$"))
+        scope.map.set(t.s, t.s.slice(1));
+      else {
+        result.inputs.push(t.s);
+        scope.map.set(t.s, () => [t.s]);
+      }
+    });
+    function key(t) {
+      if (!t || !keyRe.test(t.s))
+        fail(t ?? def.name, "Expected key");
+      if (!t.s.startsWith("$"))
+        return t.s;
+      const k = lookup(scope, t.s);
+      return typeof k === "string" ? k : fail(t, "Unknown key " + t.s);
+    }
+    function num(a) {
+      const t = a.at(-1);
+      if (!t)
+        return;
+      if (a.length === 1 || a.length === 2 && a[0].s === "-") {
+        const v = lookup(scope, t.s) ?? Number(t.s);
+        if (typeof v === "number" && Number.isInteger(v))
+          return (a.length === 2 ? -v : v) | 0;
+        return;
+      }
+      if (!a.every((x) => [
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "<<",
+        ">>",
+        "&",
+        "|",
+        "^",
+        "(",
+        ")"
+      ].includes(x.s) || typeof lookup(scope, x.s) === "number" || /^(?:0x[\da-fA-F]+|\d+)$/.test(x.s)))
+        return;
+      const v = evalFloat(a);
+      if (Number.isFinite(v) && Number.isInteger(v))
+        return v | 0;
+    }
+    function integer(a) {
+      return num(a) ?? fail(a[0] ?? def.name, "Expected integer");
+    }
+    function evalFloat(a) {
+      a = strip(a);
+      const bin = (ops, guard) => {
+        let depth = 0;
+        for (let i = a.length - 1;i > 0; i--) {
+          const s = a[i].s;
+          if (s === ")" || s === "}" || s === "]")
+            depth++;
+          else if (s === "(" || s === "{" || s === "[")
+            depth--;
+          else if (depth === 0 && ops.includes(s) && (!guard || guard(i))) {
+            const l = evalFloat(a.slice(0, i)), r = evalFloat(a.slice(i + 1));
+            switch (s) {
+              case "|":
+                return l | r | 0;
+              case "^":
+                return Math.pow(l, r);
+              case "&":
+                return l & r | 0;
+              case "<<":
+                return l << (r & 31) | 0;
+              case ">>":
+                return l >> (r & 31) | 0;
+              case "+":
+                return l + r;
+              case "-":
+                return l - r;
+              case "*":
+                return l * r;
+              case "/":
+                return l / r;
+              case "%":
+                return l % r;
+            }
+          }
+        }
+      };
+      const prevOp = (i) => a[i].s !== "-" || ![
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "<<",
+        ">>",
+        "&",
+        "|",
+        "^",
+        "(",
+        "["
+      ].includes(a[i - 1].s);
+      for (const [ops, g] of [
+        [["|"]],
+        [["&"]],
+        [["<<", ">>"]],
+        [["+", "-"], prevOp],
+        [["*", "/", "%"]],
+        [["^"]]
+      ]) {
+        const v = bin([...ops], g);
+        if (v !== undefined)
+          return v;
+      }
+      if (a[0]?.s === "-")
+        return -evalFloat(a.slice(1));
+      if (a.length === 1) {
+        const v = lookup(scope, a[0].s) ?? Number(a[0].s);
+        if (typeof v === "number" && Number.isFinite(v))
+          return v;
+      }
+      return fail(a[0] ?? def.name, "Expected number");
+    }
+    function parseStaticVal(a) {
+      a = strip(a);
+      const t = a[0] ?? fail(def.name, "Expected value");
+      if (a.length === 1) {
+        if (t.s === "true")
+          return true;
+        if (t.s === "false")
+          return false;
+        if (t.s.startsWith('"'))
+          return JSON.parse(t.s);
+        const sv = lookup(scope, t.s);
+        if (typeof sv === "number" || typeof sv === "string")
+          return sv;
+        if (/^(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)$/.test(t.s))
+          return Number(t.s);
+        return t.s;
+      }
+      if (t.s === "{" && group(a, 0, "{") === a.length - 1) {
+        const obj = {};
+        for (const e of split(a.slice(1, -1), ",").filter((x) => x.length)) {
+          if (e[1]?.s !== ":" || e.length < 3)
+            fail(e[0] ?? t, "Expected key: value");
+          obj[e[0].s] = parseStaticVal(e.slice(2));
+        }
+        return obj;
+      }
+      if (t.s === "[" && group(a, 0, "[") === a.length - 1)
+        return split(a.slice(1, -1), ",").filter((x) => x.length).map(parseStaticVal);
+      return evalFloat(a);
+    }
+    function display(b) {
+      return b.map((x) => x.s.startsWith("$") ? key(x) : typeof lookup(scope, x.s) === "number" ? String(lookup(scope, x.s)) : x.s).join(" ").replace(/ *\. */g, ".").replace(/ +([,):])/g, "$1").replace(/\( /g, "(");
+    }
+    function makeReader(reads, label, fallback) {
+      function read(b, pinned) {
+        const mask = { red: false, green: false };
+        reads.push({
+          mask,
+          net: wire(b, label, true),
+          at: b[0] ?? fallback,
+          pinned
+        });
+        return mask;
+      }
+      function ref(b) {
+        if (b.length < 3 || b.at(-2)?.s !== ".")
+          fail(b[0] ?? fallback, "Expected wire.key");
+        return { sig: signal(key(b.at(-1))), mask: read(b.slice(0, -2)) };
+      }
+      function operand(b, side, dec = false) {
+        const n = num(b);
+        if (n !== undefined)
+          return { [dec ? "constant" : side + "_constant"]: n };
+        const r = ref(b);
+        return {
+          [side + "_signal"]: r.sig,
+          [side + "_signal_networks"]: r.mask
+        };
+      }
+      function dnf(b) {
+        b = strip(b);
+        const or = split(b, "||");
+        if (or.length > 1)
+          return or.flatMap(dnf);
+        const and = split(b, "&&");
+        if (and.length > 1)
+          return and.map(dnf).reduce((x, y) => {
+            if (x.length * y.length > 4096)
+              fail(fallback, "Condition too large");
+            return x.flatMap((l) => y.map((r) => l.concat(r)));
+          });
+        const wild = b[0]?.s === "any" || b[0]?.s === "all" ? b[0].s : null;
+        if (wild)
+          b = strip(b.slice(1));
+        const i = b.findIndex((x) => comparisons.has(x.s));
+        const neg = b[0]?.s === "!";
+        const lhs = b.slice(neg ? 1 : 0, i < 0 ? undefined : i);
+        if (neg && i >= 0)
+          fail(b[0]);
+        const r = wild ? { sig: signal(wild), mask: read(lhs) } : ref(lhs);
+        return [
+          [
+            {
+              first_signal: r.sig,
+              first_signal_networks: r.mask,
+              comparator: i < 0 ? neg ? "=" : "≠" : comparisons.get(b[i].s),
+              ...i < 0 ? { constant: 0 } : operand(b.slice(i + 1), "second", true)
+            }
+          ]
+        ];
+      }
+      return { read, ref, operand, dnf };
+    }
+    function applyNodeField(nodeId, field, valTokens, errTok) {
+      const node = result.nodes[nodeId - 1];
+      if (field === "x" || field === "y") {
+        (node.pos ??= {})[field] = evalFloat(valTokens);
+        return;
+      }
+      if (field === "direction") {
+        const d = evalFloat(valTokens);
+        if (!Number.isInteger(d) || d < 0 || d > 15)
+          fail(valTokens[0] ?? errTok, "direction must be an integer 0..15");
+        (node.pos ??= {}).direction = d;
+        return;
+      }
+      if (node.kind !== "entity")
+        fail(errTok, "Combinators only accept x, y, direction fields");
+      const unwrapped = valTokens[0]?.s === "{" && group(valTokens, 0, "{") === valTokens.length - 1 ? valTokens.slice(1, -1) : valTokens;
+      if (field === "enable") {
+        const reads = pending.get(nodeId);
+        const groups = makeReader(reads, node.name, errTok).dnf(unwrapped);
+        if (groups.length !== 1 || groups[0].length !== 1)
+          fail(errTok, "Factorio entity enable supports a single condition");
+        const cond = { ...groups[0][0] };
+        delete cond.first_signal_networks;
+        delete cond.second_signal_networks;
+        node.behavior.circuit_enabled = true;
+        node.behavior.circuit_condition = cond;
+        node.lines.push("enable: " + display(unwrapped));
+        return;
+      }
+      if (unwrapped.length >= 3 && unwrapped.at(-2)?.s === "." && !unwrapped.some((x) => x.s === ":")) {
+        const reads = pending.get(nodeId);
+        const r = makeReader(reads, node.name, errTok).ref(unwrapped);
+        if (unwrapped.at(-1)?.s !== "*")
+          node.behavior[field] = r.sig;
+        node.lines.push(`${field}: ${display(unwrapped)}`);
+        return;
+      }
+      const val = parseStaticVal(valTokens);
+      if (ENTITY_PROPS.has(field))
+        (node.props ??= {})[field] = val;
+      else
+        node.behavior[field] = val;
+      node.lines.push(`${field}: ${display(valTokens)}`);
+    }
+    function wire(expr, label, onlyNet = false) {
+      const sc = scope;
+      if (expr.length === 2 && expr[0].s === "(" && expr[1].s === ")") {
+        lastNodeId = undefined;
+        return () => [];
+      }
+      const a = strip(expr), t = a[0] ?? fail(def.name, "Expected wire");
+      const merged = split(a, "+");
+      if (merged.length > 1) {
+        const nets = merged.map((b) => wire(b, label, onlyNet));
+        lastNodeId = undefined;
+        return () => nets.flatMap((n) => n());
+      }
+      if (a.length === 1 && !["{", "("].includes(t.s)) {
+        lastNodeId = undefined;
+        let busy = false;
+        return () => {
+          const n = lookup(sc, t.s);
+          if (typeof n !== "function")
+            fail(t, "Unknown wire " + t.s);
+          if (busy)
+            fail(t, "Feedback requires a tick { ... }");
+          busy = true;
+          const ids = n();
+          busy = false;
+          return ids;
+        };
+      }
+      if (!onlyNet && protoRe.test(t.s) && t.s !== "if") {
+        const hasParen = a[1]?.s === "(";
+        const closeParen = hasParen ? group(a, 1) : -1;
+        const hasBrace = hasParen ? a[closeParen + 1]?.s === "{" : a[1]?.s === "{";
+        const sub = hasParen && !hasBrace && closeParen === a.length - 1 ? defs.slice(0, defs.indexOf(def)).find((d) => d.name.s === t.s) : undefined;
+        if (sub) {
+          const params = a.length === 3 ? [] : split(a.slice(2, -1), ",");
+          if (params.length !== sub.params.length)
+            fail(t, "Wrong argument count");
+          const out = inline(sub, params.map((b, i) => {
+            const p = sub.params[i][0].s;
+            if (p === "const")
+              return integer(b);
+            if (p.startsWith("$"))
+              return b.length === 1 ? key(b[0]) : fail(t, "Expected key");
+            return wire(b, label);
+          }));
+          lastNodeId = undefined;
+          return out;
+        }
+        if (hasParen || hasBrace) {
+          const braceIdx = hasParen ? closeParen + 1 : 1;
+          const endIdx = hasBrace ? group(a, braceIdx, "{") : closeParen;
+          if (endIdx !== a.length - 1)
+            fail(a[endIdx + 1] ?? t);
+          const id = result.nodes.length + 1;
+          const reads = [];
+          result.nodes.push({
+            id,
+            kind: "entity",
+            line: t.line,
+            entity: t.s,
+            behavior: {},
+            lines: [t.s],
+            name: label
+          });
+          pending.set(id, reads);
+          const { read } = makeReader(reads, label, t);
+          if (hasParen) {
+            const wArgs = closeParen === 2 ? [] : split(a.slice(2, closeParen), ",").filter((x) => x.length);
+            for (const wa of wArgs) {
+              if ((wa[0]?.s === "R" || wa[0]?.s === "G") && wa[1]?.s === ":") {
+                if (wa.length < 3)
+                  fail(wa[0], "Expected wire after " + wa[0].s + ":");
+                read(wa.slice(2), wa[0].s === "R" ? 1 : 2);
+              } else {
+                read(wa);
+              }
+            }
+          }
+          if (hasBrace) {
+            for (const e of split(a.slice(braceIdx + 1, endIdx), ",").filter((x) => x.length)) {
+              if (e[1]?.s !== ":" || e.length < 3)
+                fail(e[0] ?? t, "Expected key: value");
+              applyNodeField(id, e[0].s, e.slice(2), e[0]);
+            }
+          }
+          lastNodeId = id;
+          return () => [id];
+        }
+      }
+      if (onlyNet)
+        fail(t, "Expected wire or wire merge");
+      const reads = [];
+      const { read, ref, operand, dnf } = makeReader(reads, label, t);
+      function emit(kind, behavior, ...lines) {
+        const id = result.nodes.length + 1;
+        result.nodes.push({
+          id,
+          kind,
+          line: t.line,
+          behavior,
+          lines,
+          name: label
+        });
+        pending.set(id, reads);
+        lastNodeId = id;
+        return () => [id];
+      }
+      function entries(b) {
+        return split(b, ",").filter((e) => e.length > 0).map((e) => {
+          if (e[1]?.s !== ":" || e.length < 3)
+            fail(e[0] ?? t, "Expected key: value");
+          return { dst: key(e[0]), v: e.slice(2) };
+        });
+      }
+      function outputs(b) {
+        return entries(b).map(({ dst, v }) => {
+          const n = num(v);
+          return {
+            signal: signal(dst),
+            ...n === undefined ? { networks: ref(v).mask } : {
+              copy_count_from_input: false,
+              ...n === 1 ? {} : { constant: n }
+            }
+          };
+        });
+      }
+      function decide(c, yes, no) {
+        const conditions = dnf(c).flatMap((g, i) => g.map((o, j) => ({
+          ...o,
+          ...i || j ? { compare_type: j ? "and" : "or" } : {}
+        })));
+        return emit("decider", {
+          decider_conditions: {
+            conditions,
+            outputs: outputs(yes),
+            else_outputs: no ? outputs(no) : []
+          }
+        }, "IF " + display(c), "→ " + display(yes), ...no ? ["ELSE " + display(no)] : []);
+      }
+      if (t.s === "if") {
+        let curly = function() {
+          const j = group(a, i, "{"), v = a.slice(i + 1, j);
+          i = j + 1;
+          return v;
+        };
+        let i = 1;
+        const c = curly(), yes = curly();
+        let no;
+        if (a[i]?.s === "else") {
+          i++;
+          no = curly();
+        }
+        if (i !== a.length)
+          fail(a[i]);
+        return decide(c, yes, no);
+      }
+      if (t.s !== "{" || group(a, 0, "{") !== a.length - 1)
+        fail(t, "Use { ... } for tick operations");
+      const b = a.slice(1, -1);
+      function emitConst(filters, lines) {
+        const sections = [];
+        for (let i = 0;i < filters.length || i === 0; i += 1000) {
+          sections.push({
+            index: sections.length + 1,
+            filters: filters.slice(i, i + 1000).map((f, j) => ({ index: j + 1, ...f }))
+          });
+        }
+        return emit("const", { sections: { sections } }, ...lines);
+      }
+      if (b[0]?.s === "for") {
+        const { pats, rows, body, next } = parseFor(b, 0);
+        if (next !== b.length)
+          fail(b[next]);
+        const filters = [];
+        runFor(pats, rows, () => {
+          for (const { dst, v } of entries(body)) {
+            filters.push({
+              quality: "normal",
+              comparator: "=",
+              ...signal(dst),
+              count: integer(v)
+            });
+          }
+        });
+        return emitConst(filters, [`${filters.length} signals`]);
+      }
+      if (b[0]?.s === "if") {
+        const parts = split(b.slice(1), "else"), pair = split(parts[0], "=>");
+        if (parts.length > 2 || pair.length !== 2 || parts[1] && parts[1][0]?.s !== "=>")
+          fail(t, "Expected if condition => outputs");
+        return decide(pair[0], pair[1], parts[1]?.slice(1));
+      }
+      if (b[1]?.s === "(") {
+        const op = b[0].s, p = split(b.slice(2, -1), ",");
+        const arity = new Map(Object.entries({
+          select: 3,
+          count: 2,
+          random: 2,
+          stack_size: 1,
+          rocket_capacity: 1,
+          quality: 3
+        }));
+        if (arity.get(op) !== p.length || group(b, 1) !== b.length - 1)
+          fail(b[0], "Invalid selector");
+        read(p[0]);
+        const option = (i) => p[i].length === 1 ? p[i][0] : fail(t, "Expected selector option");
+        const behavior = { operation: op.replace("_", "-") };
+        if (op === "select") {
+          if (!["asc", "desc"].includes(option(1).s))
+            fail(option(1), "Expected asc or desc");
+          behavior.select_max = option(1).s === "desc";
+          behavior.index_constant = integer(p[2]);
+        }
+        if (op === "count")
+          behavior.count_signal = signal(key(option(1)));
+        if (op === "random")
+          behavior.random_update_interval = integer(p[1]);
+        if (op === "quality") {
+          behavior.operation = "quality-filter";
+          behavior.quality_filter = {
+            quality: key(option(2)),
+            comparator: comparisons.get(option(1).s) ?? fail(option(1), "Expected comparison")
+          };
+        }
+        return emit("selector", behavior, display(b));
+      }
+      if (!b.some((x) => x.s === ":"))
+        return emit("arith", {
+          arithmetic_conditions: {
+            first_signal: signal("*"),
+            first_signal_networks: read(b),
+            second_constant: 0,
+            operation: "+",
+            output_signal: signal("*")
+          }
+        }, display(b) + " → * (1 tick)");
+      const es = entries(b);
+      if (es.length > 1 || num(es[0].v) !== undefined) {
+        const filters = es.map(({ dst, v }) => ({
+          quality: "normal",
+          comparator: "=",
+          ...signal(dst),
+          count: integer(v)
+        }));
+        return emitConst(filters, split(b, ",").map(display));
+      }
+      const { dst, v } = es[0];
+      let i = v[0].s === "(" ? group(v, 0) + 1 : v[0].s === "-" ? 2 : 1;
+      if (v[i]?.s === ".")
+        i += 2;
+      const op = v[i]?.s ?? "+";
+      if (!"+ - * / % ^ << >> AND OR XOR & |".split(" ").includes(op))
+        fail(v[i], "Invalid operation");
+      const rhs = v.slice(i + 1);
+      if (rhs.at(-1)?.s === "*")
+        fail(rhs.at(-1), "Expected scalar");
+      return emit("arith", {
+        arithmetic_conditions: {
+          ...operand(v.slice(0, i), "first"),
+          ...i === v.length ? { second_constant: 0 } : operand(rhs, "second"),
+          operation: op === "&" ? "AND" : op === "|" ? "OR" : op,
+          output_signal: signal(dst)
+        }
+      }, display(v) + " → " + dst);
+    }
+    function parseFor(stmts, i) {
+      const tok = stmts[i];
+      let pIdx = i + 1;
+      let pats;
+      if (stmts[pIdx]?.s === "(") {
+        const closeP = group(stmts, pIdx);
+        pats = split(stmts.slice(pIdx + 1, closeP), ",").map((x) => x.length === 1 ? x[0] : fail(x[0] ?? tok, "Expected loop variable"));
+        pIdx = closeP + 1;
+      } else {
+        pats = [stmts[pIdx] ?? fail(tok, "Expected loop variable")];
+        pIdx++;
+      }
+      for (const p of pats)
+        if (!identRe.test(p.s) && !keyVarRe.test(p.s))
+          fail(p, "Invalid loop variable");
+      if (stmts[pIdx]?.s !== "in")
+        fail(stmts[pIdx] ?? tok, "Expected in");
+      const listStart = pIdx + 1;
+      let bodyStart;
+      let rows = [];
+      if (stmts[listStart]?.s === "[") {
+        const listEnd = group(stmts, listStart, "[");
+        bodyStart = listEnd + 1;
+        const items = split(stmts.slice(listStart + 1, listEnd), ",").filter((x) => x.length);
+        rows = items.map((item) => {
+          const vals = pats.length > 1 ? item[0]?.s === "(" && group(item, 0) === item.length - 1 ? split(item.slice(1, -1), ",") : fail(item[0], `Expected tuple of length ${pats.length}`) : [item];
+          if (vals.length !== pats.length)
+            fail(item[0], `Expected ${pats.length} values`);
+          return vals;
+        });
+      } else if (stmts[listStart]?.s === "signals" && stmts[listStart + 1]?.s === "(") {
+        const closeS = group(stmts, listStart + 1, "(");
+        const count = integer(stmts.slice(listStart + 2, closeS));
+        if (count < 0 || count > ALL_SIGNALS.length)
+          fail(stmts[listStart], `signals(${count}) out of range (max ${ALL_SIGNALS.length})`);
+        if (!(pats.length === 1 && pats[0].s.startsWith("$") || pats.length === 2 && !pats[0].s.startsWith("$") && pats[1].s.startsWith("$")))
+          fail(pats[0], "signals(N) expects $k or (i, $k)");
+        for (let n = 0;n < count; n++)
+          rows.push(pats.length === 2 ? [n, ALL_SIGNALS[n]] : [ALL_SIGNALS[n]]);
+        bodyStart = closeS + 1;
+      } else {
+        if (pats.length !== 1 || pats[0].s.startsWith("$"))
+          fail(pats[0], "Range loop requires a single integer variable");
+        let rEnd = listStart;
+        while (rEnd < stmts.length && stmts[rEnd].s !== "(")
+          rEnd++;
+        if (stmts[rEnd]?.s !== "(")
+          fail(tok, "Expected ( for loop body");
+        const bounds = split(stmts.slice(listStart, rEnd), "..");
+        if (bounds.length !== 2)
+          fail(stmts[listStart] ?? tok, "Expected start..end range");
+        const lo = integer(bounds[0]), hi = integer(bounds[1]);
+        for (let n = lo;n < hi; n++)
+          rows.push([n]);
+        bodyStart = rEnd;
+      }
+      const bodyEnd = group(stmts, bodyStart, "(");
+      return {
+        pats,
+        rows,
+        body: stmts.slice(bodyStart + 1, bodyEnd),
+        next: bodyEnd + 1
+      };
+    }
+    function runFor(pats, rows, fn) {
+      for (const vals of rows) {
+        const child = {
+          map: new Map,
+          nodes: new Map,
+          parent: scope
+        };
+        pats.forEach((p, idx) => {
+          const v = vals[idx];
+          if (typeof v === "number" || typeof v === "string") {
+            child.map.set(p.s, v);
+          } else if (Array.isArray(v)) {
+            if (p.s.startsWith("$")) {
+              child.map.set(p.s, v.length === 1 ? key(v[0]) : fail(v[0], "Expected key"));
+            } else {
+              const sv = parseStaticVal(v);
+              child.map.set(p.s, typeof sv === "number" ? sv : wire(v, p.s, true));
+            }
+          }
+        });
+        const prev = scope;
+        scope = child;
+        fn();
+        for (const v of child.map.values())
+          if (typeof v === "function")
+            bindings.push(v);
+        scope = prev;
+      }
+    }
+    function exec(stmts, allowReturn) {
+      let i = 0;
+      while (i < stmts.length) {
+        const tok = stmts[i];
+        if (tok.s === "let") {
+          const name = stmts[i + 1];
+          if (!name || !identRe.test(name.s) && !keyVarRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
+            fail(tok, "Expected let name = expression (unique name)");
+          if (name.s.startsWith("$")) {
+            scope.map.set(name.s, key(stmts[i + 3]));
+            i += 4;
+          } else {
+            const j = i + 3;
+            i = scanExpr(stmts, j);
+            const net = wire(stmts.slice(j, i), name.s);
+            const parts = [net];
+            const acc = () => parts.flatMap((p) => p());
+            accs.set(acc, parts);
+            scope.map.set(name.s, acc);
+            if (lastNodeId !== undefined)
+              scope.nodes.set(name.s, lastNodeId);
+          }
+        } else if (tok.s === "const") {
+          const name = stmts[i + 1];
+          if (!name || !identRe.test(name.s) || stmts[i + 2]?.s !== "=" || scope.map.has(name.s))
+            fail(tok, "Expected const name = integer (unique name)");
+          const j = i + 3;
+          i = scanStaticVal(stmts, j);
+          scope.map.set(name.s, integer(stmts.slice(j, i)));
+        } else if (tok.s === "for") {
+          const { pats, rows, body, next } = parseFor(stmts, i);
+          runFor(pats, rows, () => exec(body, false));
+          i = next;
+        } else if (tok.s === "return") {
+          if (!allowReturn)
+            fail(tok, "return is not allowed inside for");
+          return wire(stmts.slice(i + 1), "out");
+        } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "+=") {
+          let owner = scope;
+          while (owner && !owner.map.has(tok.s))
+            owner = owner.parent;
+          const target = owner?.map.get(tok.s);
+          const parts = typeof target === "function" ? accs.get(target) : undefined;
+          if (!owner || !parts)
+            fail(tok, "Can only += onto a wire declared with let");
+          const j = i + 2;
+          i = scanExpr(stmts, j);
+          parts.push(wire(stmts.slice(j, i), tok.s));
+          owner.nodes.delete(tok.s);
+        } else if (identRe.test(tok.s) && stmts[i + 1]?.s === "." && stmts[i + 3]?.s === "=") {
+          const nodeId = lookupNode(scope, tok.s);
+          if (nodeId === undefined)
+            fail(tok, "Can only set fields on a single combinator or entity");
+          const field = stmts[i + 2];
+          const rhs = i + 4;
+          const end = field.s === "enable" ? stmts[rhs]?.s === "{" ? group(stmts, rhs, "{") + 1 : scanCond(stmts, rhs) : scanStaticVal(stmts, rhs);
+          applyNodeField(nodeId, field.s, stmts.slice(rhs, end), field);
+          i = end;
+        } else if (protoRe.test(tok.s) && (stmts[i + 1]?.s === "(" || stmts[i + 1]?.s === "{")) {
+          const end = scanExpr(stmts, i);
+          wire(stmts.slice(i, end), tok.s);
+          i = end;
+        } else {
+          fail(tok, "Unexpected token " + tok.s);
+        }
+      }
+    }
+    const output = exec(def.body, true) ?? (() => []);
+    for (const v of scope.map.values())
+      if (typeof v === "function")
+        bindings.push(v);
+    return output;
+  }
+  result.outputs = inline(entry)();
+  for (const resolve of bindings)
+    resolve();
+  for (const [to, reads] of pending) {
+    const nets = new Map;
+    const used = new Map;
+    const assign = (r) => {
+      const ids = [...new Set(r.net())].sort(), k = JSON.stringify(ids);
+      let color = nets.get(k);
+      if (r.pinned) {
+        if (color && color !== r.pinned)
+          fail(r.at, "Same wire cannot be pinned to both R and G");
+        const owner = used.get(r.pinned);
+        if (owner && owner !== k)
+          fail(r.at, `Two distinct wires pinned to ${r.pinned === 1 ? "R" : "G"}`);
+        color = r.pinned;
+      } else if (!color) {
+        if (used.size === 2)
+          fail(r.at, "Factorio only has 2 input wires (R and G); merge wires with +");
+        color = used.has(1) ? 2 : 1;
+      }
+      if (!nets.has(k)) {
+        nets.set(k, color);
+        used.set(color, k);
+        for (const from of ids)
+          result.edges.push({ from, to, color });
+      }
+      r.mask.red = color === 1;
+      r.mask.green = color === 2;
+    };
+    for (const r of reads)
+      if (r.pinned)
+        assign(r);
+    for (const r of reads)
+      if (!r.pinned)
+        assign(r);
+  }
+  return result;
+}
+
+// src/blueprint.ts
+function buildBlueprint(c) {
+  const cols = Math.ceil(Math.sqrt(c.nodes.length));
+  const dx = c.nodes.length <= 9 ? 3 : 2;
+  const dy = c.nodes.length <= 9 ? 2 : 1;
+  const singlePin = (kind) => kind === "const" || kind === "entity";
+  const combNames = {
+    const: "constant-combinator",
+    arith: "arithmetic-combinator",
+    selector: "selector-combinator",
+    decider: "decider-combinator"
+  };
+  const entities = c.nodes.map(({ id, kind, entity, pos, props, behavior }, i) => ({
+    entity_number: id,
+    name: kind === "entity" ? entity : combNames[kind],
+    position: {
+      x: pos?.x ?? i % cols * dx + (singlePin(kind) ? 0.5 : 1),
+      y: pos?.y ?? Math.floor(i / cols) * dy + 0.5
+    },
+    ...kind === "entity" ? pos?.direction ? { direction: pos.direction } : {} : { direction: pos?.direction ?? 4 },
+    control_behavior: behavior,
+    ...props ?? {}
+  }));
+  const parent = new Map;
+  const find = (x) => {
+    let r = x;
+    while (parent.has(r) && parent.get(r) !== r)
+      r = parent.get(r);
+    let cur = x;
+    while (cur !== r) {
+      const n = parent.get(cur);
+      parent.set(cur, r);
+      cur = n;
+    }
+    return r;
+  };
+  const wires = [];
+  const connect = (a, ca, b, cb) => {
+    const ka = `${a}:${ca}`, kb = `${b}:${cb}`;
+    if (!parent.has(ka))
+      parent.set(ka, ka);
+    if (!parent.has(kb))
+      parent.set(kb, kb);
+    const ra = find(ka), rb = find(kb);
+    if (ra === rb)
+      return;
+    parent.set(ra, rb);
+    wires.push([a, ca, b, cb]);
+  };
+  for (const { from, to, color } of c.edges)
+    if (typeof from === "number")
+      connect(from, singlePin(c.nodes[from - 1].kind) ? color : color + 2, to, color);
+  const outputs = [
+    ...new Set(c.outputs.filter((id) => typeof id === "number"))
+  ];
+  const color = c.edges.some((e) => typeof e.from === "number" && outputs.includes(e.from) && e.color === 1) ? 2 : 1;
+  const connector = (id) => singlePin(c.nodes[id - 1].kind) ? color : color + 2;
+  for (let i = 1;i < outputs.length; i++) {
+    const a = outputs[i - 1], b = outputs[i];
+    connect(a, connector(a), b, connector(b));
+  }
+  return {
+    blueprint: {
+      item: "blueprint",
+      label: `Bus: ${c.name}`,
+      version: 562954249633792,
+      icons: entities.slice(0, 1).map((e) => ({ signal: { name: e.name }, index: 1 })),
+      entities,
+      wires
+    }
+  };
+}
+async function pipeStream(data, stream) {
+  const writer = stream.writable.getWriter();
+  writer.write(data);
+  writer.close();
+  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+}
+function toBase64(bytes) {
+  let bin = "";
+  for (let i = 0;i < bytes.length; i += 32768)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(bin);
+}
+function fromBase64(s) {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0;i < bin.length; i++)
+    out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function encodeBlueprint(bp) {
+  const raw = new TextEncoder().encode(JSON.stringify(bp));
+  const compressed = await pipeStream(raw, new CompressionStream("deflate"));
+  return "0" + toBase64(compressed);
+}
+async function decodeBlueprint(s) {
+  const compressed = fromBase64(s.slice(1));
+  const raw = await pipeStream(compressed, new DecompressionStream("deflate"));
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+
 // src/render.ts
 var TILE = 64;
 function sigKey(s) {
@@ -2280,7 +2420,7 @@ var EACH = "virtual:signal-each";
 var ANY = "virtual:signal-anything";
 var ALL = "virtual:signal-everything";
 function sk(s) {
-  return `${s.type ?? "item"}:${s.name}`;
+  return `${s.type ?? "item"}:${s.name}` + (s.quality && s.quality !== "normal" ? `@${s.quality}` : "");
 }
 function addSig(dst, key, delta) {
   const v = (dst[key] ?? 0) + (delta | 0) | 0;
