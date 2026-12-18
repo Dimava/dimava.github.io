@@ -2931,48 +2931,6 @@ var vModelTextUpdate = (el, oldValue, value, trim, number, lazy) => {
   }
   el.value = newValue;
 };
-var vModelCheckboxInit = (el, set) => {
-  addEventListener(el, "change", () => {
-    const assign = set || el[assignKey];
-    const modelValue = el._modelValue;
-    const elementValue = getValue(el);
-    const checked = el.checked;
-    if (isArray(modelValue)) {
-      const index = looseIndexOf(modelValue, elementValue);
-      const found = index !== -1;
-      if (checked && !found)
-        assign(modelValue.concat(elementValue));
-      else if (!checked && found) {
-        const filtered = [...modelValue];
-        filtered.splice(index, 1);
-        assign(filtered);
-      }
-    } else if (isSet(modelValue)) {
-      const cloned = new Set(modelValue);
-      if (checked)
-        cloned.add(elementValue);
-      else
-        cloned.delete(elementValue);
-      assign(cloned);
-    } else
-      assign(getCheckboxValue(el, checked));
-  });
-};
-var vModelCheckboxUpdate = (el, oldValue, value, rawValue = getValue(el)) => {
-  el._modelValue = value;
-  let checked;
-  if (isArray(value))
-    checked = looseIndexOf(value, rawValue) > -1;
-  else if (isSet(value))
-    checked = value.has(rawValue);
-  else {
-    if (value === oldValue)
-      return;
-    checked = looseEqual(value, getCheckboxValue(el, true));
-  }
-  if (el.checked !== checked)
-    el.checked = checked;
-};
 var vModelSelectInit = (el, value, number, set) => {
   el._modelValue = value;
   addEventListener(el, "change", () => {
@@ -3042,15 +3000,6 @@ function setSelected(el, value, number) {
 }
 function getValue(el) {
   return "_value" in el ? el._value : el.value;
-}
-function getCheckboxValue(el, checked) {
-  const key = checked ? "_trueValue" : "_falseValue";
-  if (key in el)
-    return el[key];
-  const attr = checked ? "true-value" : "false-value";
-  if (el.hasAttribute(attr))
-    return el.getAttribute(attr);
-  return checked;
 }
 var systemModifiers = [
   "ctrl",
@@ -7861,19 +7810,6 @@ var applyTextModel = (el, get, set, { trim, number, lazy } = {}) => {
     });
   });
 };
-var applyCheckboxModel = (el, get, set) => {
-  vModelCheckboxInit(el, set);
-  ensureMounted(() => {
-    let value;
-    renderEffect(() => {
-      const oldValue = value;
-      value = traverse(get());
-      if (!inOnce && (isArray(value) || isSet(value)))
-        trackDep(el._valueDep || (el._valueDep = new Dep), el, "_value");
-      vModelCheckboxUpdate(el, oldValue, value);
-    });
-  });
-};
 var applySelectModel = (el, get, set, modifiers) => {
   const number = modifiers && modifiers.number;
   vModelSelectInit(el, get(), number, set);
@@ -7892,7 +7828,6 @@ var applySelectModel = (el, get, set, modifiers) => {
 if (false)
   ;
 export {
-  applyCheckboxModel,
   applySelectModel,
   applyTextModel,
   child,

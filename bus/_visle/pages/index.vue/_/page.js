@@ -23652,7 +23652,7 @@ var SimPanel_default = __visleChild5;
 
 // src/components/ImportModal.vue
 import { defineVaporComponent as _defineVaporComponent6 } from "vue";
-import { child as _child5, next as _next4, on as _on4, setInsertionState as _setInsertionState5, txt as _txt5, setValue as _setValue3, toDisplayString as _toDisplayString5, setText as _setText5, renderEffect as _renderEffect5, createFor as _createFor4, applySelectModel as _applySelectModel, createIf as _createIf5, withModifiers as _withModifiers4, setProp as _setProp4, applyTextModel as _applyTextModel3, applyCheckboxModel as _applyCheckboxModel, template as _template6 } from "vue";
+import { child as _child5, next as _next4, on as _on4, setInsertionState as _setInsertionState5, txt as _txt5, setValue as _setValue3, toDisplayString as _toDisplayString5, setText as _setText5, renderEffect as _renderEffect5, createFor as _createFor4, applySelectModel as _applySelectModel, createIf as _createIf5, withModifiers as _withModifiers4, setProp as _setProp4, applyTextModel as _applyTextModel3, template as _template6 } from "vue";
 import { computed as computed6, ref as ref4, watch as watch3 } from "vue";
 
 // src/decompile.ts
@@ -23770,7 +23770,7 @@ async function decodeAnyBlueprint(str) {
     throw new Error("No blueprint found in string");
   return out;
 }
-function decompileBlueprint(bp, opts = {}) {
+function decompileBlueprint(bp) {
   const inner = bp.blueprint;
   const ents = inner.entities ?? [];
   const wires = inner.wires ?? [];
@@ -23874,8 +23874,6 @@ function decompileBlueprint(bp, opts = {}) {
     const vn = varName.get(id);
     const cb = e.control_behavior ?? {};
     const posLines = () => {
-      if (!opts.includePos)
-        return;
       bodyLines.push(`  ${vn}.x = ${e.position.x}`);
       bodyLines.push(`  ${vn}.y = ${e.position.y}`);
       if (e.direction && e.direction !== (TWO_SIDED.has(e.name) || e.name === "constant-combinator" ? 4 : 0)) {
@@ -24007,11 +24005,9 @@ function decompileBlueprint(bp, opts = {}) {
       if (ENTITY_PROPS2.has(k))
         fields.push(`${k}: ${fmtVal(v)}`);
     }
-    if (opts.includePos) {
-      fields.push(`x: ${e.position.x}`, `y: ${e.position.y}`);
-      if (e.direction)
-        fields.push(`direction: ${e.direction}`);
-    }
+    fields.push(`x: ${e.position.x}`, `y: ${e.position.y}`);
+    if (e.direction)
+      fields.push(`direction: ${e.direction}`);
     const pins = [];
     if (rNet && !autoWired.has(rNet))
       pins.push(`R: ${rNet}`);
@@ -24039,11 +24035,11 @@ function decompileBlueprint(bp, opts = {}) {
 
 // src/components/ImportModal.vue
 var t06 = _template6("<option> ");
-var t111 = _template6('<select class="rounded bg-[#121316] border border-[#32353d] px-2 py-1 text-xs"></select>');
+var t111 = _template6('<div class="flex items-center justify-end gap-2 text-xs"><select class="rounded bg-[#121316] border border-[#32353d] px-2 py-1 text-xs"></select>');
 var t29 = _template6('<p class="text-xs text-[#ff8b85] bg-[#2c1718] border border-[#5c2828] rounded px-3 py-2 font-mono"> ');
 var t35 = _template6("<span class=text-[#f5b83d]> ");
 var t44 = _template6('<div class="grid gap-1.5"><div class="flex items-center justify-between text-[11px] text-[#9aa3b2]"><span> </span></div><pre class="max-h-56 overflow-auto rounded bg-[#121316] border border-[#2c2f37] p-2.5 text-[11px] font-mono text-[#cfd6e0] leading-5"> ');
-var t54 = _template6('<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div class="w-full max-w-2xl rounded-lg bg-[#1e2025] border border-[#3a3d46] shadow-2xl grid gap-3 p-4 text-[#e4e7ec]"><div class="flex items-center justify-between"><h2 class="font-semibold text-sm tracking-wide"> Import Factorio 2.0 / 2.1 Blueprint </h2><button class="text-[#9aa3b2] hover:text-white px-2 py-0.5 text-sm cursor-pointer"> ✕ </button></div><textarea rows=4 spellcheck=false placeholder="Paste a 0eN... blueprint or blueprint book string here" class="w-full rounded bg-[#121316] border border-[#32353d] p-2.5 text-xs font-mono text-[#e2e6ec] focus:outline-none focus:border-[#f5b83d] resize-y"></textarea><div class="flex flex-wrap items-center justify-between gap-2 text-xs"><label class="flex items-center gap-2 text-[#b8c0cc] cursor-pointer"><input type=checkbox class=accent-[#f5b83d]> Preserve x / y / direction </label></div><!><!><div class="flex justify-end gap-2 pt-1"><button class="px-3 py-1.5 rounded text-xs bg-[#2a2d35] hover:bg-[#353944] text-[#d0d5dd] cursor-pointer"> Cancel </button><button class="px-3.5 py-1.5 rounded text-xs font-semibold bg-[#f5b83d] hover:bg-[#f7c55e] text-[#141518] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"> Decompile into editor ', 1);
+var t54 = _template6('<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div class="w-full max-w-2xl rounded-lg bg-[#1e2025] border border-[#3a3d46] shadow-2xl grid gap-3 p-4 text-[#e4e7ec]"><div class="flex items-center justify-between"><h2 class="font-semibold text-sm tracking-wide"> Import Factorio 2.0 / 2.1 Blueprint </h2><button class="text-[#9aa3b2] hover:text-white px-2 py-0.5 text-sm cursor-pointer"> ✕ </button></div><textarea rows=4 spellcheck=false placeholder="Paste a 0eN... blueprint or blueprint book string here" class="w-full rounded bg-[#121316] border border-[#32353d] p-2.5 text-xs font-mono text-[#e2e6ec] focus:outline-none focus:border-[#f5b83d] resize-y"></textarea><!><!><!><div class="flex justify-end gap-2 pt-1"><button class="px-3 py-1.5 rounded text-xs bg-[#2a2d35] hover:bg-[#353944] text-[#d0d5dd] cursor-pointer"> Cancel </button><button class="px-3.5 py-1.5 rounded text-xs font-semibold bg-[#f5b83d] hover:bg-[#f7c55e] text-[#141518] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"> Decompile into editor ', 1);
 var __visleChild6 = /* @__PURE__ */ _defineVaporComponent6({
   __name: "ImportModal",
   props: {
@@ -24054,7 +24050,6 @@ var __visleChild6 = /* @__PURE__ */ _defineVaporComponent6({
     const props = __props;
     const emit = __emit;
     const raw = ref4("");
-    const includePos = ref4(false);
     const items = ref4([]);
     const selectedIdx = ref4(0);
     const parseError = ref4("");
@@ -24079,7 +24074,7 @@ var __visleChild6 = /* @__PURE__ */ _defineVaporComponent6({
       const item = items.value[selectedIdx.value];
       if (!item)
         return null;
-      return decompileBlueprint(item.bp, { includePos: includePos.value });
+      return decompileBlueprint(item.bp);
     });
     function confirm() {
       if (!preview.value)
@@ -24090,69 +24085,68 @@ var __visleChild6 = /* @__PURE__ */ _defineVaporComponent6({
     }
     const n0 = _createIf5(() => __props.open, () => {
       const n29 = t54();
-      const n27 = _child5(n29);
-      let p0 = _child5(n27);
+      const n26 = _child5(n29);
+      let p0 = _child5(n26);
       const n2 = _next4(_child5(p0));
       const n3 = _next4(p0);
-      const n11 = _next4(n3);
-      const n4 = _child5(_child5(n11));
-      const n26 = _next4(n11);
-      const n28 = _next4(n26);
-      const n24 = _child5(_next4(n28));
-      const n25 = _next4(n24);
+      const n25 = _next4(n3);
+      const n27 = _next4(n25);
+      const n28 = _next4(n27);
+      const n23 = _child5(_next4(n28));
+      const n24 = _next4(n23);
       _on4(n2, "click", () => emit("close"));
-      _setInsertionState5(n11, 1);
-      const n5 = _createIf5(() => items.value.length > 1, () => {
+      _setInsertionState5(n26, n25);
+      const n4 = _createIf5(() => items.value.length > 1, () => {
         const n10 = t111();
-        _setInsertionState5(n10);
-        const n7 = _createFor4(() => items.value, (_for_item0, _for_key0) => {
-          const n9 = t06();
-          const x9 = _txt5(n9);
+        const n9 = _child5(n10);
+        _setInsertionState5(n9);
+        const n6 = _createFor4(() => items.value, (_for_item0, _for_key0) => {
+          const n8 = t06();
+          const x8 = _txt5(n8);
           _renderEffect5(() => {
             const _idx = _for_key0.value;
-            _setValue3(n9, _idx);
-            _setText5(x9, _toDisplayString5(_idx + 1) + ". " + _toDisplayString5(_for_item0.value.label));
+            _setValue3(n8, _idx);
+            _setText5(x8, _toDisplayString5(_idx + 1) + ". " + _toDisplayString5(_for_item0.value.label));
           });
-          return n9;
+          return n8;
         }, (it, idx) => idx, 9);
-        _applySelectModel(n10, () => selectedIdx.value, (_value) => selectedIdx.value = _value, { number: true });
+        _applySelectModel(n9, () => selectedIdx.value, (_value) => selectedIdx.value = _value, { number: true });
         return n10;
       });
-      _setInsertionState5(n27, n26);
-      const n12 = _createIf5(() => parseError.value, () => {
-        const n14 = t29();
-        const x14 = _txt5(n14);
-        _renderEffect5(() => _setText5(x14, _toDisplayString5(parseError.value)));
-        return n14;
+      _setInsertionState5(n26, n27);
+      const n11 = _createIf5(() => parseError.value, () => {
+        const n13 = t29();
+        const x13 = _txt5(n13);
+        _renderEffect5(() => _setText5(x13, _toDisplayString5(parseError.value)));
+        return n13;
       });
-      _setInsertionState5(n27, n28);
-      const n15 = _createIf5(() => preview.value, () => {
-        const n23 = t44();
-        const n21 = _child5(n23);
-        const n17 = _child5(n21);
-        const n22 = _next4(n21);
-        const x17 = _txt5(n17);
+      _setInsertionState5(n26, n28);
+      const n14 = _createIf5(() => preview.value, () => {
+        const n22 = t44();
+        const n20 = _child5(n22);
+        const n16 = _child5(n20);
+        const n21 = _next4(n20);
+        const x16 = _txt5(n16);
         _renderEffect5(() => {
           const _preview = preview.value;
-          _setText5(x17, _toDisplayString5(_preview.label) + " · " + _toDisplayString5(_preview.entityCount) + " entities");
+          _setText5(x16, _toDisplayString5(_preview.label) + " · " + _toDisplayString5(_preview.entityCount) + " entities");
         });
-        _setInsertionState5(n21, 1);
-        const n18 = _createIf5(() => preview.value.warnings.length, () => {
-          const n20 = t35();
-          const x20 = _txt5(n20);
-          _renderEffect5(() => _setText5(x20, _toDisplayString5(preview.value.warnings.length) + " warning(s) "));
-          return n20;
+        _setInsertionState5(n20, 1);
+        const n17 = _createIf5(() => preview.value.warnings.length, () => {
+          const n19 = t35();
+          const x19 = _txt5(n19);
+          _renderEffect5(() => _setText5(x19, _toDisplayString5(preview.value.warnings.length) + " warning(s) "));
+          return n19;
         });
-        const x22 = _txt5(n22);
-        _renderEffect5(() => _setText5(x22, _toDisplayString5(preview.value.source)));
-        return n23;
+        const x21 = _txt5(n21);
+        _renderEffect5(() => _setText5(x21, _toDisplayString5(preview.value.source)));
+        return n22;
       });
-      _on4(n24, "click", () => emit("close"));
-      _on4(n25, "click", confirm);
+      _on4(n23, "click", () => emit("close"));
+      _on4(n24, "click", confirm);
       _on4(n29, "click", _withModifiers4(() => emit("close"), ["self"]));
-      _renderEffect5(() => _setProp4(n25, "disabled", !preview.value));
+      _renderEffect5(() => _setProp4(n24, "disabled", !preview.value));
       _applyTextModel3(n3, () => raw.value, (_value) => raw.value = _value);
-      _applyCheckboxModel(n4, () => includePos.value, (_value) => includePos.value = _value);
       return n29;
     });
     return n0;
