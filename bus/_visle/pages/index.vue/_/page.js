@@ -2130,9 +2130,33 @@ function buildBlueprint(c) {
     ...props ?? {}
   }));
   const parent = new Map;
+  const pinMeta = new Map;
+  const addPin = (id, conn) => {
+    const k = `${id}:${conn}`;
+    if (pinMeta.has(k))
+      return k;
+    const node = c.nodes[id - 1];
+    const ent = entities[id - 1];
+    let { x, y } = ent.position;
+    if (!singlePin(node.kind)) {
+      const s = conn <= 2 ? -0.4 : 0.4;
+      const d = ent.direction ?? 4;
+      if (d === 4)
+        x += s;
+      else if (d === 12)
+        x -= s;
+      else if (d === 8)
+        y += s;
+      else if (d === 0)
+        y -= s;
+    }
+    pinMeta.set(k, { id, c: conn, x, y });
+    parent.set(k, k);
+    return k;
+  };
   const find = (x) => {
     let r = x;
-    while (parent.has(r) && parent.get(r) !== r)
+    while (parent.get(r) !== r)
       r = parent.get(r);
     let cur = x;
     while (cur !== r) {
@@ -2142,18 +2166,10 @@ function buildBlueprint(c) {
     }
     return r;
   };
-  const wires = [];
   const connect = (a, ca, b, cb) => {
-    const ka = `${a}:${ca}`, kb = `${b}:${cb}`;
-    if (!parent.has(ka))
-      parent.set(ka, ka);
-    if (!parent.has(kb))
-      parent.set(kb, kb);
-    const ra = find(ka), rb = find(kb);
-    if (ra === rb)
-      return;
-    parent.set(ra, rb);
-    wires.push([a, ca, b, cb]);
+    const ra = find(addPin(a, ca)), rb = find(addPin(b, cb));
+    if (ra !== rb)
+      parent.set(ra, rb);
   };
   for (const { from, to, color } of c.edges)
     if (typeof from === "number")
@@ -2166,6 +2182,46 @@ function buildBlueprint(c) {
   for (let i = 1;i < outputs.length; i++) {
     const a = outputs[i - 1], b = outputs[i];
     connect(a, connector(a), b, connector(b));
+  }
+  const components = new Map;
+  for (const [k, meta] of pinMeta) {
+    const r = find(k);
+    let list = components.get(r);
+    if (!list)
+      components.set(r, list = []);
+    list.push(meta);
+  }
+  const wires = [];
+  for (const pts of components.values()) {
+    const n = pts.length;
+    if (n < 2)
+      continue;
+    const used = new Uint8Array(n);
+    const bestDist = new Float64Array(n).fill(Infinity);
+    const bestPrev = new Int32Array(n).fill(-1);
+    bestDist[0] = 0;
+    for (let step = 0;step < n; step++) {
+      let u = -1;
+      for (let i = 0;i < n; i++)
+        if (!used[i] && (u < 0 || bestDist[i] < bestDist[u]))
+          u = i;
+      used[u] = 1;
+      if (bestPrev[u] >= 0) {
+        const a = pts[bestPrev[u]], b = pts[u];
+        wires.push([a.id, a.c, b.id, b.c]);
+      }
+      const pu = pts[u];
+      for (let v = 0;v < n; v++) {
+        if (used[v])
+          continue;
+        const dx = pts[v].x - pu.x, dy = pts[v].y - pu.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDist[v]) {
+          bestDist[v] = d2;
+          bestPrev[v] = u;
+        }
+      }
+    }
   }
   return {
     blueprint: {
@@ -2563,15 +2619,57 @@ ${node.lines.join(`
     inCoords.set(name, [px + pw, py]);
     ioSvg += `<g><rect x="${px}" y="${py - 12}" width="${pw}" height="24" rx="4" fill="#232223" stroke="#6c6966" stroke-width="1.4"/><text x="${px + 8}" y="${py + 3.5}" fill="#ffe6c0" font-size="10.5" font-weight="600" font-family="Consolas,monospace">${esc(label)}</text><circle cx="${px + pw}" cy="${py}" r="4.5" fill="#d9a441" stroke="#181718" stroke-width="1.5"/></g>`;
   });
+  const extGroups = new Map;
+  const extSeen = new Set;
   for (const edge of c.edges) {
     if (typeof edge.from !== "string")
       continue;
     const src = inCoords.get(edge.from);
     if (!src)
       continue;
-    const [tx, ty] = pinPos(edge.to, edge.color, "wire");
-    const d = wirePath(src[0], src[1], tx, ty, 0);
-    wiresSvg += drawWire(d, edge.color === 1 ? "red" : "green");
+    const gk = `${edge.from}:${edge.color}`;
+    const pk = `${gk}:${edge.to}`;
+    if (extSeen.has(pk))
+      continue;
+    extSeen.add(pk);
+    let g = extGroups.get(gk);
+    if (!g) {
+      g = {
+        color: edge.color === 1 ? "red" : "green",
+        pts: [[src[0], src[1]]]
+      };
+      extGroups.set(gk, g);
+    }
+    g.pts.push(pinPos(edge.to, edge.color, "wire"));
+  }
+  for (const { color, pts } of extGroups.values()) {
+    const n = pts.length;
+    const used = new Uint8Array(n);
+    const bestDist = new Float64Array(n).fill(Infinity);
+    const bestPrev = new Int32Array(n).fill(-1);
+    bestDist[0] = 0;
+    for (let step = 0;step < n; step++) {
+      let u = -1;
+      for (let i = 0;i < n; i++)
+        if (!used[i] && (u < 0 || bestDist[i] < bestDist[u]))
+          u = i;
+      used[u] = 1;
+      if (bestPrev[u] >= 0) {
+        const [ax, ay] = pts[bestPrev[u]], [bx, by] = pts[u];
+        wiresSvg += drawWire(wirePath(ax, ay, bx, by, 0), color);
+      }
+      const [ux, uy] = pts[u];
+      for (let v = 0;v < n; v++) {
+        if (used[v])
+          continue;
+        const dx = pts[v][0] - ux, dy = pts[v][1] - uy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDist[v]) {
+          bestDist[v] = d2;
+          bestPrev[v] = u;
+        }
+      }
+    }
   }
   if (hasOutputs) {
     const outX = width - 78;
