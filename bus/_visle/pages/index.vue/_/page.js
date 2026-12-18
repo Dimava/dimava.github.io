@@ -1890,6 +1890,47 @@ function compile(source) {
   for (const resolve of bindings)
     resolve();
   for (const [to, reads] of pending) {
+    const nodeKind = result.nodes.find((n) => n.id === to)?.kind;
+    const canMaskBoth = (nodeKind === "decider" || nodeKind === "arith") && !reads.some((r) => r.pinned);
+    if (canMaskBoth) {
+      const byKey = new Map;
+      const allIds = new Set;
+      const resolved = reads.map((r) => {
+        const ids = [...new Set(r.net())].sort(), k = JSON.stringify(ids);
+        if (ids.length) {
+          byKey.set(k, ids);
+          for (const id of ids)
+            allIds.add(id);
+        }
+        return { r, ids, k };
+      });
+      const union = [...allIds].sort();
+      const unionKey = JSON.stringify(union);
+      if (byKey.has(unionKey) && byKey.size >= 2 && byKey.size <= 3) {
+        const parts = [...byKey.entries()].filter(([k]) => k !== unionKey).map(([, ids]) => ids);
+        let redIds;
+        let greenIds;
+        if (parts.length === 1) {
+          redIds = parts[0];
+          const inRed = new Set(redIds);
+          greenIds = union.filter((id) => !inRed.has(id));
+        } else if (parts.length === 2 && parts[0].length + parts[1].length === union.length) {
+          [redIds, greenIds] = parts;
+        }
+        if (redIds?.length && greenIds?.length) {
+          const rk = JSON.stringify(redIds), gk = JSON.stringify(greenIds);
+          for (const from of redIds)
+            result.edges.push({ from, to, color: 1 });
+          for (const from of greenIds)
+            result.edges.push({ from, to, color: 2 });
+          for (const { r, ids, k } of resolved) {
+            r.mask.red = ids.length > 0 && (k === rk || k === unionKey);
+            r.mask.green = ids.length > 0 && (k === gk || k === unionKey);
+          }
+          continue;
+        }
+      }
+    }
     const nets = new Map;
     const used = new Map;
     const assign = (r) => {
