@@ -63,7 +63,7 @@ var examples = [
   {
     name: "SR Latch",
     count: 1,
-    source: `circuit sr_latch(s, r, $S, $R, $L) (
+    source: `fn sr_latch(s, r, $S, $R, $L) (
   let out = if { (s + r).$R == 0 && ((s + r).$S || out.$L) } { $L: 1 }
   return out
 )`
@@ -77,7 +77,7 @@ return clock`
   {
     name: "Rising Edge",
     count: 2,
-    source: `circuit rising(x) (
+    source: `fn rising(x) (
   let prev = { x }
   return if { x.S && !prev.S } { E: 1 }
 )`
@@ -85,7 +85,7 @@ return clock`
   {
     name: "EMA (N=60)",
     count: 3,
-    source: `circuit ema(const N, x) (
+    source: `fn ema(const N, x) (
   let neg_avg = { *: acc.* / -N }
   let acc = { acc + neg_avg + x }
   return { *: acc.* / N }
@@ -94,7 +94,7 @@ return clock`
   {
     name: "2.1 Bundle Latch",
     count: 1,
-    source: `circuit bundle(data) (
+    source: `fn bundle(data) (
   let held = if { data.S } { all: data.* }
     else { all: held.* }
   return held
@@ -103,7 +103,7 @@ return clock`
   {
     name: "2nd Highest (Selector)",
     count: 1,
-    source: `circuit runner_up(x) (
+    source: `fn runner_up(x) (
   return { select(x, desc, 1) }
 )`
   },
@@ -117,7 +117,7 @@ return cur`
   {
     name: "RGB Ammo LUT",
     count: 2,
-    source: `circuit ammo_bar(ammo) (
+    source: `fn ammo_bar(ammo) (
   let lut = { red: 0xFF0000, pink: 0xFF5500, yellow: 0xFFFF00, green: 0x00FF00 }
   return if {
     (ammo.firearm-magazine < 250 && lut.* == lut.red)
@@ -152,7 +152,7 @@ return g`
   {
     name: "Asteroid Reprocessor",
     count: 2,
-    source: `circuit asteroid_reprocess(chunks) (
+    source: `fn asteroid_reprocess(chunks) (
   let lut = {
     metallic-asteroid-reprocessing: 1,
     carbonic-asteroid-reprocessing: 2,
@@ -177,7 +177,7 @@ return g`
   {
     name: "4-Lamp Ammo Bar",
     count: 6,
-    source: `circuit ammo_bar(inventory) (
+    source: `fn ammo_bar(inventory) (
   let $ammo = firearm-magazine
   let palette = { red: 0xFF0000, pink: 0xFF5500, yellow: 0xFFFF00, green: 0x00FF00 }
   palette.x = 0.5
@@ -269,16 +269,17 @@ function parse(source) {
     i = j + 1;
     return b;
   }
-  if (a[0]?.s !== "circuit")
+  const isFn = (s) => s === "fn" || s === "circuit";
+  if (!isFn(a[0]?.s))
     defs.set("main", { name: start, params: [], body: a });
-  while (a[i]?.s === "circuit") {
-    const name = a[i + 1] ?? fail(a[i], "Expected circuit name");
+  while (isFn(a[i]?.s)) {
+    const name = a[i + 1] ?? fail(a[i], "Expected fn/circuit name");
     if (!/^[a-zA-Z_]\w*$/.test(name.s))
-      fail(name, "Invalid circuit name");
+      fail(name, "Invalid fn/circuit name");
     i += 2;
     const p = block();
     if (defs.has(name.s))
-      fail(name, "Duplicate circuit");
+      fail(name, "Duplicate fn/circuit");
     defs.set(name.s, {
       name,
       params: p.length ? split(p, ",") : [],
@@ -286,7 +287,7 @@ function parse(source) {
     });
   }
   if (i && i < a.length)
-    fail(a[i], "Expected circuit");
+    fail(a[i], "Expected fn or circuit");
   return [...defs.values()];
 }
 var fluids = new Set("water steam crude-oil heavy-oil light-oil petroleum-gas lubricant sulfuric-acid molten-iron molten-copper lava thruster-fuel thruster-oxidizer".split(" "));
@@ -21623,7 +21624,7 @@ var __visleChild = /* @__PURE__ */ _defineVaporComponent({
           return "operator";
         if (stream.match(/[:,.]/))
           return "punctuation";
-        if (stream.match(/\b(?:circuit|let|return|if|else|for|in|const|true|false)\b/))
+        if (stream.match(/\b(?:fn|circuit|let|return|if|else|for|in|const|true|false)\b/))
           return "keyword";
         if (stream.match(/\b(?:select|count|random|stack_size|rocket_capacity|quality)\b/))
           return "function.variableName";
@@ -23492,7 +23493,7 @@ function decompileBlueprint(bp, opts = {}) {
   if (sinks.length)
     bodyLines.push(`  return ${sinks.join(" + ")}`);
   const fnName = sanitizeName(inner.label ?? "imported");
-  const header = `circuit ${fnName}(${extParams.join(", ")}) (`;
+  const header = `fn ${fnName}(${extParams.join(", ")}) (`;
   const warnLines = warnings.map((w) => `// Warning: ${w}`);
   const source = [...warnLines, header, ...bodyLines, ")"].join(`
 `);
