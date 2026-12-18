@@ -207,6 +207,127 @@ return g`
   }
   return lamp_color
 )`
+  },
+  {
+    name: "Counter (0–9)",
+    count: 3,
+    source: `fn counter(inp) (
+  let s = held + count
+  let held = if { inp.P } { H: 1 }
+  let count =
+    if { !(inp.P && !s.H && s.C == 9) } { C: s.C }
+    + if { inp.P && !s.H && s.C < 9 } { C: 1 }
+  return count
+)`
+  },
+  {
+    name: "Flappy Bird",
+    count: 24,
+    source: `fn flappy(inp) (
+  let k5 = { 1: 5 }
+  let s = init + rst + hold_t + tick + phase + rng + rise + y + pipes + hit + ones + tens + held
+  let init = if { s.I } { I: 1 } else { I: 1 }
+  let held = if { inp.F } { D: 1 }
+
+  // Shared init/hit reset and tick != 7 hold
+  let rst = if { !s.I || s.H } { P: 2, Y: 8, 1: 4, 2: 4, 3: 4, 4: 2, E: 1 }
+  let hold_t = if { s.I && !s.H && s.T != 7 } { P: s.P, Y: s.Y }
+
+  let tick = if { s.I && !s.H && s.T < 7 } { T: s.T, T: 1 }
+  let phase =
+    if { s.I && !s.H && s.T == 7 && s.P == 0 } { P: 6 }
+    + if { s.I && !s.H && s.T == 7 && s.P > 0 } { P: s.P, P: -1 }
+
+  let rng =
+    if { !(s.T == 7 && s.P == 0) } { G: s.G }
+    + if { s.T == 7 && s.P == 0 && s.G >= 4 } { G: s.G, G: -4 }
+    + if { s.T == 7 && s.P == 0 && s.G < 4 } { G: s.G, G: 3 }
+
+  let rise =
+    if { s.I && !s.H && inp.F && !s.D } { R: 3 }
+    + if { s.I && !s.H && !(inp.F && !s.D) && s.T == 7 && s.R > 0 } { R: s.R, R: -1 }
+    + if { s.I && !s.H && !(inp.F && !s.D) && !(s.T == 7 && s.R > 0) } { R: s.R }
+
+  let y =
+    if { s.I && !s.H && s.T == 7 && s.R > 0 && s.Y > 0 } { Y: s.Y, Y: -1 }
+    + if { s.I && !s.H && s.T == 7 && s.R == 0 && s.Y < 15 } { Y: s.Y, Y: 1 }
+    + if { s.I && !s.H && s.T == 7 && s.R == 0 && s.Y == 15 } { Y: 15 }
+
+  // pipes[0..3]: gap_y in 1..4, enabled in A, B, C, E
+  let pipes =
+    if { s.I && !s.H && !(s.T == 7 && s.P == 0) } { 1: s.1, 2: s.2, 3: s.3, 4: s.4, A: s.A, B: s.B, C: s.C, E: s.E }
+    + if { s.I && !s.H && s.T == 7 && s.P == 0 } { 1: s.2, 2: s.3, 3: s.4, 4: s.G, 4: 2, A: s.B, B: s.C, C: s.E, E: 1 }
+
+  // x = 4 always, so only pipes[0] overlaps when phase is 3 or 4
+  let hit = if {
+    s.I && !s.H && s.A && (s.P == 3 || s.P == 4) && (s.Y < s.1 || s.Y >= (s + k5).1)
+  } { H: 1 }
+
+  let ones =
+    if { s.I && !s.H && !(s.T == 7 && s.P == 2 && s.A && s.O == 9) } { O: s.O }
+    + if { s.I && !s.H && s.T == 7 && s.P == 2 && s.A && s.O < 9 } { O: 1 }
+  let tens =
+    if { s.I && !s.H && !(s.T == 7 && s.P == 2 && s.A && s.O == 9 && s.N == 9) } { N: s.N }
+    + if { s.I && !s.H && s.T == 7 && s.P == 2 && s.A && s.O == 9 && s.N < 9 } { N: 1 }
+
+  return s
+)`
+  },
+  {
+    name: "Pong",
+    count: 35,
+    source: `fn paddle(s, inp, $K, $K3, $UP, $DN) (
+  return
+    if { s.I && s.T != 7 } { $K: s.$K, $K3: s.$K3 }
+    + if { s.I && s.T == 7 && inp.$UP && !inp.$DN && s.$K > 0 } { $K: s.$K, $K: -1, $K3: s.$K3, $K3: -1 }
+    + if { s.I && s.T == 7 && inp.$UP && !inp.$DN && s.$K == 0 } { $K3: 3 }
+    + if { s.I && s.T == 7 && !inp.$UP && inp.$DN && s.$K < 13 } { $K: s.$K, $K: 1, $K3: s.$K3, $K3: 1 }
+    + if { s.I && s.T == 7 && !inp.$UP && inp.$DN && s.$K == 13 } { $K: 13, $K3: 16 }
+    + if { s.I && s.T == 7 && (inp.$UP && inp.$DN || !inp.$UP && !inp.$DN) } { $K: s.$K, $K3: s.$K3 }
+)
+
+fn pong(inp) (
+  let s = init + rst + hold0 + tick + left + right + x + y + vx + vy + serve + sl + miss
+  let init = if { s.I } { I: 1 } else { I: 1 }
+  let rst = if { !s.I } { T: 1, X: 12, Y: 8, L: 6, 1: 9, R: 6, 2: 9, A: 1, B: 1 }
+  let hold0 = if { s.I && s.T != 0 } { X: s.X, Y: s.Y, A: s.A, B: s.B, S: s.S, O: s.O, P: s.P }
+
+  let tick = if { s.I && s.T < 7 } { T: s.T, T: 1 }
+  let left = paddle(s, inp, L, 1, U, D)
+  let right = paddle(s, inp, R, 2, W, Q)
+
+  let x =
+    if { s.I && s.T == 0 && (s.X == 0 || s.X == 23) } { X: 12, Y: 8 }
+    + if { s.I && s.T == 0 && s.X == 2 && !s.A && !s.M } { X: 3, A: 1 }
+    + if { s.I && s.T == 0 && s.X == 21 && s.A && !s.M } { X: 20 }
+    + if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && s.A && (s.X != 21 || s.M) } { X: s.X, X: 1, A: 1 }
+    + if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && !s.A && (s.X != 2 || s.M) } { X: s.X, X: -1 }
+
+  let y =
+    if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && s.Y == 0 } { Y: 1, B: 1 }
+    + if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && s.Y == 15 } { Y: 14 }
+    + if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && s.Y > 0 && s.Y < 15 && s.B } { Y: s.Y, Y: 1, B: 1 }
+    + if { s.I && s.T == 0 && s.X > 0 && s.X < 23 && s.Y > 0 && s.Y < 15 && !s.B } { Y: s.Y, Y: -1 }
+
+  let vx = if { s.I && s.T == 0 && (s.X == 0 || s.X == 23) && s.S < 2 } { A: 1 }
+  let vy = if { s.I && s.T == 0 && (s.X == 0 || s.X == 23) && (s.S == 0 || s.S == 2) } { B: 1 }
+
+  let serve =
+    if { s.I && s.T == 0 && s.X > 0 && s.X < 23 } { S: s.S, O: s.O, P: s.P }
+    + if { s.I && s.T == 0 && (s.X == 0 || s.X == 23) && s.S < 3 } { S: s.S, S: 1 }
+
+  let sl =
+    if { s.I && s.T == 0 && s.X == 23 && s.O < 9 } { O: s.O, O: 1, P: s.P }
+    + if { s.I && s.T == 0 && s.X == 23 && s.O == 9 } { P: s.P }
+    + if { s.I && s.T == 0 && s.X == 0 && s.P < 9 } { O: s.O, P: s.P, P: 1 }
+
+  let miss =
+    if { s.I && s.T != 7 } { M: s.M }
+    + if { s.I && s.T == 7 && s.X == 2 && !s.A && (s.Y < s.L || s.Y >= s.1) } { M: 1 }
+    + if { s.I && s.T == 7 && s.X == 21 && s.A && (s.Y < s.R || s.Y >= s.2) } { M: 1 }
+
+  return s
+)`
   }
 ];
 
@@ -1062,6 +1183,14 @@ var comparisons = new Map(Object.entries({
   "<=": "≤",
   ">=": "≥"
 }));
+var invertCmp = {
+  "=": "≠",
+  "≠": "=",
+  "<": "≥",
+  ">": "≤",
+  "≤": ">",
+  "≥": "<"
+};
 var ENTITY_PROPS = new Set([
   "always_on",
   "color",
@@ -1355,33 +1484,43 @@ function compile(source) {
           [side + "_signal_networks"]: r.mask
         };
       }
-      function dnf(b) {
+      function cross(parts) {
+        return parts.reduce((x, y) => {
+          if (x.length * y.length > 4096)
+            fail(fallback, "Condition too large");
+          return x.flatMap((l) => y.map((r) => l.concat(r)));
+        });
+      }
+      function dnf(b, negate = false) {
         b = strip(b);
         const or = split(b, "||");
         if (or.length > 1)
-          return or.flatMap(dnf);
+          return negate ? cross(or.map((t) => dnf(t, true))) : or.flatMap((t) => dnf(t, false));
         const and = split(b, "&&");
         if (and.length > 1)
-          return and.map(dnf).reduce((x, y) => {
-            if (x.length * y.length > 4096)
-              fail(fallback, "Condition too large");
-            return x.flatMap((l) => y.map((r) => l.concat(r)));
-          });
-        const wild = b[0]?.s === "any" || b[0]?.s === "all" ? b[0].s : null;
-        if (wild)
+          return negate ? and.flatMap((t) => dnf(t, true)) : cross(and.map((t) => dnf(t, false)));
+        if (b[0]?.s === "!" && b[1]?.s === "(" && group(b, 1, "(") === b.length - 1)
+          return dnf(b.slice(2, -1), !negate);
+        const rawWild = b[0]?.s === "any" || b[0]?.s === "all" ? b[0].s : null;
+        const wild = rawWild && negate ? rawWild === "any" ? "all" : "any" : rawWild;
+        if (rawWild)
           b = strip(b.slice(1));
         const i = b.findIndex((x) => comparisons.has(x.s));
         const neg = b[0]?.s === "!";
-        const lhs = b.slice(neg ? 1 : 0, i < 0 ? undefined : i);
         if (neg && i >= 0)
           fail(b[0]);
+        if (neg && b[1]?.s === "!")
+          return dnf(b.slice(1), !negate);
+        const lhs = b.slice(neg ? 1 : 0, i < 0 ? undefined : i);
         const r = wild ? { sig: signal(wild), mask: read(lhs) } : ref(lhs);
+        const baseCmp = i < 0 ? neg ? "=" : "≠" : comparisons.get(b[i].s);
+        const comparator = negate ? invertCmp[baseCmp] : baseCmp;
         return [
           [
             {
               first_signal: r.sig,
               first_signal_networks: r.mask,
-              comparator: i < 0 ? neg ? "=" : "≠" : comparisons.get(b[i].s),
+              comparator,
               ...i < 0 ? { constant: 0 } : operand(b.slice(i + 1), "second", true)
             }
           ]
